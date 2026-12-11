@@ -1,0 +1,6 @@
+{
+  "rules": [
+    { "skuPrefix": "TKBGiftB", "category": "crystal-label", "productName": "磁吸礼盒" },
+    { "skuPrefix": "TKtjtker", "category": "crystal-label", "productSku": "TKBGiftB", "productName": "磁吸礼盒" }
+  ]
+}

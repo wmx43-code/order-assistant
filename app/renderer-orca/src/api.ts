@@ -1,0 +1,373 @@
+export type Shop = {
+  envId: string
+  displayName?: string
+  shopName?: string
+  name?: string
+  readable?: boolean
+  orderCount?: number
+  folder?: string
+  fetchedAt?: string
+  pendingCount?: number
+  incomplete?: boolean
+}
+export type Manager = { id: string; title: string; managedShops: string[]; avatar?: string | null }
+export type ShopRole = 'shipper' | 'kefu' | 'meishu'
+export type RoleInfo = { id: ShopRole; name: string; icon: 'Truck' | 'MessagesSquare' | 'Palette'; panel: 'orders' | 'kefu' | 'meishu' }
+export type Session = {
+  shopRole?: ShopRole
+  hasHistory?: boolean
+  unread?: number
+  id: string
+  title?: string
+  role?: string
+  shop?: Shop
+  parentId?: string
+  modelId?: string
+  effort?: string
+  busy?: boolean
+  orderReview?: {
+    stage: string
+    action: 'audit' | 'ship'
+    kind?: string
+    orderIds: string[]
+  } | null
+}
+export type Model = {
+  id: string
+  label?: string
+  available?: boolean
+  cli?: string
+  cliName?: string
+  efforts?: { id: string; label: string }[]
+  defaultEffort?: string
+  reason?: string
+}
+export type PermissionMode = 'ask' | 'acceptEdits'
+export type Settings = {
+  maxSteps?: number
+  workspaceDir?: string
+  permissions?: { mode: PermissionMode; allow: string[]; deny: string[] }
+}
+export type Result = {
+  ok?: boolean
+  cancelled?: boolean
+  message?: string
+  error?: string
+  summary?: string
+  id?: string
+}
+export type Attachment = { id: string; name: string; mime: string; kind: 'image' | 'file'; size?: number }
+export type AttachmentApi = {
+  pick(): Promise<Attachment[]>
+  save(file: { name: string; mime: string; dataBase64: string }): Promise<Attachment | Attachment[]>
+  preview(id: string): Promise<string | null>
+}
+export type Message = {
+  attachments?: Attachment[]
+  id: string
+  role: string
+  kind?: string
+  at?: number
+  text?: string
+  ts?: number
+  toolCalls?: { id: string; name: string; args?: unknown }[]
+  toolResult?: { name?: string; ok?: boolean; error?: string; data?: unknown; callId?: string }
+  shopReceipt?: { childId?: string; shop?: Shop; ok?: boolean; summary?: string; error?: string }
+}
+export type ReviewPick = { sku: string; quantity: number }
+export type ReviewCandidate = {
+  sku: string; quantity?: number; name?: string; image?: string; isCombo?: boolean
+  pieces?: number; stock?: number | null; variantOk?: boolean | 'unknown'; variantReason?: string
+}
+export type ReviewLine = {
+  lineId: string; platformSku: string; title?: string; quantity: number
+  image?: string; attributes?: { label: string; value: string }[]
+  action: 'keep' | 'repair' | 'pair' | 'choose'; current: ReviewPick[]; picks: ReviewPick[]
+  candidates: ReviewCandidate[]; inventoryMatches?: ReviewCandidate[]; reason?: string
+  nameCh?: string; nameEn?: string
+}
+export type ReviewPackage = {
+  packageId: string; packageNumber?: string; orderId?: string; country?: string
+  status: 'pending' | 'ready' | 'planned' | 'audited' | 'intercepted' | 'failed'; lines: ReviewLine[]
+  warnings: string[]; error?: string; unitValueUsd?: number; unitWeightG?: number
+}
+export type ReviewCard = {
+  kind: 'review-card'; cardId: string; shopId: string; shop: string; dryRun: boolean; packages: ReviewPackage[]
+}
+export type ReviewChoices = Record<string, ReviewPick[]>
+export function isReviewCard(data: unknown): data is ReviewCard {
+  return !!data && typeof data === 'object' && 'kind' in data && data.kind === 'review-card' &&
+    'cardId' in data && typeof data.cardId === 'string' && 'packages' in data && Array.isArray(data.packages)
+}
+export type UpdateStatus = {
+  currentVersion: string
+  latestVersion: string | null
+  hasUpdate: boolean
+  releaseUrl: string
+  downloadUrl: string | null
+  assetName: string | null
+  notes: string
+  publishedAt: string | null
+  checkedAt: string | null
+  error: string | null
+}
+export type AgentEvent = {
+  update?: UpdateStatus
+  unread?: number
+  card?: ReviewCard
+  cardId?: string
+  packageId?: string
+  stage?: string
+  type: string
+  sessionId?: string | null
+  envId?: string
+  orderIds?: string[]
+  text?: string
+  name?: string
+  chunk?: string
+  output?: string
+  ok?: boolean
+  error?: string
+  data?: unknown
+  message?: string | Message
+  requestId?: string
+  summary?: string
+  tool?: string
+  callId?: string
+  decision?: string
+  args?: unknown
+  category?: string
+  by?: string
+  reason?: string
+  detail?: Record<string, unknown>
+}
+export type FileEntry = { name: string; isDir: boolean; size?: number }
+export type BrowserStatus = {
+  edge: { running: boolean; port: number }
+  dxm: { tab: boolean; loggedIn: boolean | null }
+  canva: { materialsTab: boolean; makeTab: boolean; loggedIn: boolean | null }
+  hint: string
+}
+export type Status = {
+  ads?: { ok?: boolean; detail?: string }
+  dxm?: { ok?: boolean; edgeRunning?: boolean; loggedIn?: boolean; detail?: string }
+  clis?: {
+    available?: boolean
+    installed?: boolean
+    name?: string
+    label?: string
+    path?: string
+    reason?: string
+  }[]
+}
+export type Item = {
+  id: string
+  childId?: string
+  roleName?: string
+  shop?: Shop
+  title: string
+  status: string
+  updatedAt?: string | number
+}
+export type Automation = {
+  id: string
+  title: string
+  enabled: boolean
+  schedule?: { kind?: string; time?: string; everyHours?: number }
+  nextRunAt?: string | number
+  lastResult?: { ok?: boolean; summary?: string }
+}
+export type OrderScope = { sessionId: string; envId: string }
+export type OrderAction = 'audit' | 'ship'
+export type OrderRow = {
+  orderId: string
+  groups?: string[]
+  found?: boolean
+  lookupError?: string
+  buyer?: string
+  etsyTotal?: string
+  dxmStateCn?: string
+  dxmState?: string
+  dxmStatus?: { main?: string; sub?: string; label?: string }
+  // 仓库组行：勾选前就能看到的运单号申请状态和能否移入待打单。
+  applyTrackNumStatus?: string
+  applyTrackNumStatusLabel?: string
+  warehouseMovable?: boolean
+  warehouseBlocker?: string
+  [key: string]: unknown
+}
+export type OrderGroupCount = {
+  label: string
+  count?: number
+  reportedCount?: number
+  actualCount?: number
+  packageCount?: number
+}
+export type OrderList = {
+  orders: OrderRow[]
+  total?: number
+  envId?: string
+  source?: string
+  warnings?: string[]
+  groupCounts?: OrderGroupCount[]
+  sidebarCounts?: OrderGroupCount[]
+  rangeCounts?: OrderGroupCount[]
+  fetchedAt?: string
+  snapshotFetchedAt?: string
+}
+export type OrderPackage = Record<string, unknown> & {
+  orderState?: string
+  dxmStatus?: { main?: string }
+  isRemoved?: string | number
+  isVoided?: string | number
+}
+export type OrderDetail = Record<string, unknown> & {
+  orderId: string
+  packages?: OrderPackage[]
+  dxmStatus?: { main?: string; label?: string }
+}
+export type DeclareSettings = {
+  us: { valueUsd: number; weightG: number }
+  other: { valueUsd: number; weightG: number }
+  valueStepUsd: number
+  weightStepG: number
+}
+export type LogisticsRule = { country: string; method: string; authId?: string }
+export type LogisticsSettings = { defaultMethod: string; defaultAuthId: string; rules: LogisticsRule[] }
+export type ProductSheetStatus = {
+  source: 'imported' | 'default' | 'none'
+  path: string | null
+  sourceName: string | null
+  importedAt: string | null
+  rows: number | null
+}
+export type ShopSettings = { canvaProject: string | null; engravingSemantics: string }
+export type SkillRole = 'shipper' | 'meishu' | 'kefu' | 'manager'
+export type SkillSummary = { name: string; title: string; role: SkillRole; description: string }
+export type SkillDetail = SkillSummary & { tools: string[]; instructions: string; panelTrigger?: string }
+export type AgentApi = {
+  skills?: { list(): Promise<SkillSummary[]>; read(name: string): Promise<SkillDetail> }
+  getShopSettings(envId: string): Promise<ShopSettings>
+  setShopSettings(envId: string, patch: Partial<ShopSettings>): Promise<ShopSettings>
+  shopRoles?: { list(): Promise<RoleInfo[]>; panel(sessionId: string, action: string, payload?: unknown): Promise<unknown> }
+  productSheet?: {
+    status(): Promise<ProductSheetStatus>
+    import(): Promise<ProductSheetStatus | { canceled: true }>
+  }
+  declareSettings?: {
+    get(): Promise<DeclareSettings>
+    set(settings: DeclareSettings): Promise<DeclareSettings>
+    reset(): Promise<DeclareSettings>
+  }
+  logisticsSettings?: {
+    get(): Promise<LogisticsSettings>
+    set(settings: LogisticsSettings): Promise<LogisticsSettings>
+    reset(): Promise<LogisticsSettings>
+    providers?(orderId: string): Promise<unknown>
+  }
+  review?: {
+    run(options: { sessionId: string; shop?: string; packageIds?: string[]; dryRun?: boolean }): Promise<ReviewCard>
+    choose(packageId: string, choices: ReviewChoices, cardId: string): Promise<ReviewCard>
+    confirm(cardId: string, packageIds: string[]): Promise<ReviewCard>
+  }
+  browser?: {
+    status(): Promise<BrowserStatus>
+    open(): Promise<BrowserStatus & { launched: boolean }>
+  }
+  updater?: {
+    status(): Promise<UpdateStatus>
+    check(): Promise<UpdateStatus>
+    openDownload(kind?: 'asset' | 'release'): Promise<{ ok: boolean; url: string }>
+  }
+  getOrderStates?(scope: OrderScope): Promise<OrderList>
+  getOrderDetail?(scope: OrderScope & { orderId: string }): Promise<OrderDetail>
+  runOrderAction?(args: OrderScope & { orderId: string; action: OrderAction }): Promise<void>
+  runOrderActions?(args: OrderScope & { orderIds: string[]; action: OrderAction }): Promise<void>
+  decidePermission?(id: string, decision: string): Promise<unknown>
+
+  manager?: { items(id: string): Promise<Item[]>; onItemsChanged?(fn: () => void): () => void }
+  automations?: {
+    list(id: string): Promise<Automation[]>
+    setEnabled?(id: string, enabled: boolean): Promise<Result | void>
+    runNow?(id: string): Promise<Result | void>
+    remove?(id: string): Promise<Result | void>
+    onChanged?(fn: () => void): () => void
+  }
+  chooseWorkspaceDir?(): Promise<string | null>
+  revealWorkspacePath?(path: string): Promise<void>
+  renameSession?(id: string, title: string): Promise<void>
+  deleteSession?(id: string): Promise<void>
+  rescanClis?(): Promise<unknown>
+  managers?: {
+    list(): Promise<Manager[]>
+    create(options: { title: string; managedShops: string[] }): Promise<Result>
+    setShops?(id: string, envIds: string[]): Promise<Result>
+    pickAvatar?(id: string): Promise<Result>
+    clearAvatar?(id: string): Promise<Result>
+    remove?(managerId: string): Promise<Result>
+  }
+  shops?: {
+    list(): Promise<Shop[] | { shops: Shop[] }>
+    detect?(): Promise<{ shops: Shop[]; warnings?: string[] }>
+    detectAndImport?(envId: string): Promise<Result>
+    refresh?(envId: string): Promise<Result>
+    remove?(envId: string): Promise<Result>
+  }
+  listSessions(): Promise<Session[]>
+  createSession(options: Partial<Session>): Promise<Session>
+  listModels(): Promise<Model[]>
+  getSettings(): Promise<Settings>
+  saveSettings(settings: Settings): Promise<Settings>
+  getHistory(id: string): Promise<Message[]>
+  generatedImageAction?(sessionId: string, callId: string, action: 'preview' | 'open' | 'reveal'): Promise<string | void>
+  etsyListingVerification?(sessionId: string, verificationId: string, action: 'open' | 'retry'): Promise<void>
+  setSessionModel(id: string, model: string): Promise<void>
+  setSessionEffort?(id: string, effort: string): Promise<unknown>
+  attachments?: AttachmentApi
+  send(id: string, text: string, options?: { attachments: string[] }): Promise<Result | void>
+  stop(id: string): Promise<void>
+  getStatus(): Promise<Status>
+  listWorkspace(path?: string): Promise<FileEntry[]>
+  openWorkspacePath(path: string): Promise<void>
+  onEvent(listener: (event: AgentEvent) => void): () => void
+}
+type LegacyShopApi = {
+  shopCacheList?: NonNullable<AgentApi['shops']>['list']
+  shopDetect?: () => Promise<Shop[] | { shops: Shop[]; warnings?: string[] }>
+  shopImportOrRefresh?: (args: { envId: string }) => Promise<Result>
+}
+declare global {
+  interface Window {
+    agentApi?: AgentApi & LegacyShopApi
+  }
+}
+export function adaptApi(api: AgentApi & LegacyShopApi): AgentApi {
+  if (api.shops || !api.shopCacheList) return api
+  const sync = api.shopImportOrRefresh,
+    detect = api.shopDetect
+  return {
+    ...api,
+    shops: {
+      list: api.shopCacheList,
+      detect:
+        detect &&
+        (async () => {
+          const result = await detect()
+          return Array.isArray(result) ? { shops: result } : result
+        }),
+      detectAndImport: sync && ((envId) => sync({ envId })),
+      refresh: sync && ((envId) => sync({ envId })),
+    },
+  }
+}
+export function label(shop: Shop) {
+  return shop.displayName || shop.shopName || shop.name || shop.envId
+}
+export function assertSuccess(result?: Result | void) {
+  if (result?.ok === false && !result.cancelled)
+    throw Error(result.message || result.error || result.summary || '操作失败')
+}
+export function errorText(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error)
+  return message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
+}

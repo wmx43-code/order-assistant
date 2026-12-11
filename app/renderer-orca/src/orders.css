@@ -1,0 +1,346 @@
+.review, .review-card, .review-package, .review-line, .review-choices {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.review summary { cursor: pointer; }
+.review dt, .review h3, .review legend { font-weight: 600; }
+.review dl > div + div { margin-top: 0.45rem; }
+.review dd, .review small { color: var(--muted); }
+.review small { display: block; }
+.review-card { border: 1px solid var(--line); border-radius: 9px; padding: 0.85rem; }
+.review-heading, .review-package header, .review-package header label, .review-product, .review-choices label {
+  display: flex; align-items: center; gap: 0.55rem;
+}
+.review-package { border-top: 1px solid var(--line); padding: 0.8rem 0 0.35rem; }
+.review-status { margin-left: auto; color: var(--muted); font-size: 0.8rem; }
+.review-details summary { color: var(--muted); font-size: 0.8rem; }
+.review-details[open] summary { margin-bottom: 0.35rem; }
+.review-status[data-status='ready'], .review-status[data-status='audited'] { color: var(--accent); }
+.review-line { background: var(--sidebar); border-radius: 6px; padding: 0.65rem; font-size: 0.87rem; }
+.review img { width: 3rem; height: 3rem; object-fit: contain; border-radius: 4px; }
+.review-choices { border-top: 1px solid var(--line); padding-top: 0.25rem; }
+.review-choices legend { padding-right: 0.5rem; }
+.review-choices label { padding: 0.4rem 0; }
+.review-other li { display: flex; gap: 0.5rem; margin: 0.45rem 0; }
+.review-package > button { justify-self: start; }
+.review .order-approval { margin: 0; }
+.review-select-all, .review-panel-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+.review-select-all button { color: var(--accent); }
+.review-panel-actions { margin: 0.65rem 0; }
+.orders {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+.orders .panel-heading .icon-button:last-child {
+  margin-left: auto;
+}
+.orders .error button,
+.order-approval button:not(.primary),
+.file-row button,
+.panel-scroll .actions button {
+  padding: 0.25rem 0.5rem;
+  border-radius: 5px;
+}
+.order-group,
+.order-record,
+.pre-check {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.5rem 0.7rem;
+  background: var(--background);
+}
+.order-group summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.order-group summary span {
+  float: right;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.order-select,
+.order-row,
+.order-title,
+.batch-actions,
+.order-approval,
+.proof-dialog header {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.order-select {
+  margin: 0.6rem 0;
+  font-size: 0.8rem;
+}
+.order-row {
+  padding: 0.35rem 0;
+  border-top: 1px solid var(--line);
+}
+.order-row button {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 0.6rem;
+  text-align: left;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.order-row small {
+  grid-column: 1;
+}
+.order-row svg {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+  width: 13px;
+}
+.order-fields > div {
+  padding: 0.35rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.order-fields dt {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.order-fields dd,
+.order-record,
+.rich-card,
+.orders pre {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.order-fields dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.order-fields dd .order-fields {
+  padding-left: 0.65rem;
+}
+.order-warning,
+.order-approval {
+  background: var(--tint);
+  padding: 0.65rem 0.8rem;
+  border-radius: 8px;
+}
+.order-approval {
+  flex-wrap: wrap;
+  margin-bottom: 0.5rem;
+  font-size: 0.86rem;
+}
+.order-approval strong,
+.proof-dialog strong {
+  margin-right: auto;
+}
+.order-approval p {
+  width: 100%;
+  white-space: pre-wrap;
+}
+.orders pre,
+.rich-card pre {
+  white-space: pre-wrap;
+  max-height: 32rem;
+  overflow: auto;
+  font-family: Consolas, monospace;
+  font-size: 0.82rem;
+}
+.rich-card [hidden] {
+  display: none !important;
+}
+.tool-card,
+.perm-card {
+  border: 1px solid var(--line);
+  background: var(--sidebar);
+  border-radius: 9px;
+  overflow: hidden;
+}
+.tool-card-head,
+.perm-card-head,
+.perm-card-title-row,
+.perm-head-right,
+.perm-actions,
+.cmp-stats,
+.screenshot-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.tool-card-head {
+  text-align: left;
+  width: 100%;
+  padding: 0.65rem 0.8rem;
+}
+.tool-alias,
+.perm-cat-badge,
+.cmp-head,
+.screenshot-title {
+  font-weight: 600;
+}
+.tool-tech-name,
+.tool-arg-preview,
+.tool-state-label,
+.cmp-foot,
+.perm-actions-hint,
+.perm-by-badge,
+.screenshot-url {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.tool-arg-preview {
+  flex: 1;
+  min-width: 3rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tool-card-body,
+.perm-card,
+.pre-check {
+  padding: 0.8rem;
+}
+.tool-card-body,
+.cmp-wrap,
+.rich-card table,
+.term-body {
+  overflow: auto;
+}
+.rich-card table,
+.pre-check table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.83rem;
+}
+.rich-card th,
+.rich-card td,
+.pre-check th,
+.pre-check td {
+  border: 1px solid var(--line);
+  padding: 0.35rem;
+  text-align: left;
+  vertical-align: top;
+}
+.rich-card td {
+  white-space: pre-wrap;
+}
+.rich-card button:not(.tool-card-head, .screenshot-thumb-btn) {
+  border: 1px solid var(--line);
+  padding: 0.25rem 0.55rem;
+  border-radius: 5px;
+}
+.jump-to-end {
+  position: absolute;
+  inset-block-end: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--sidebar);
+  color: var(--foreground);
+  box-shadow: 0 2px 6px #0002;
+  transition: opacity 150ms ease, visibility 150ms, background-color 120ms ease;
+}
+.jump-to-end:disabled {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .jump-to-end {
+    transition: none;
+  }
+}
+.rich-card pre,
+.rich-card .perm-detail,
+.rich-card .cmp-stats {
+  padding: 0.6rem;
+  background: var(--worktree-sidebar);
+  border-radius: 5px;
+  margin: 0.4rem 0;
+}
+.perm-card.is-pending {
+  border-color: var(--accent);
+}
+.perm-summary {
+  font-weight: 600;
+  margin-top: 0.5rem;
+}
+.perm-kv-row {
+  display: grid;
+  grid-template-columns: minmax(4rem, 25%) 1fr;
+  gap: 0.5rem;
+  padding: 0.25rem 0;
+}
+.perm-btn-allow,
+.perm-btn-main,
+.perm-status-pill.allowed,
+.tool-state-label.ok {
+  color: var(--accent);
+}
+.perm-k,
+.tool-section-label {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.screenshot-thumb-btn,
+.screenshot-thumb {
+  display: block;
+  max-width: 100%;
+  cursor: zoom-in;
+}
+.screenshot-thumb {
+  max-height: 24rem;
+  object-fit: contain;
+  margin: auto;
+}
+.proof-dialog {
+  width: min(96vw, 1250px);
+  max-height: 96vh;
+  background: var(--background);
+  color: var(--foreground);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin: auto;
+  padding: 1rem;
+}
+.proof-dialog::backdrop {
+  background: #0009;
+}
+.proof-dialog header {
+  margin-bottom: 0.5rem;
+}
+.proof-dialog header button {
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.proof-dialog > div {
+  overflow: auto;
+  max-height: 80vh;
+}
+.proof-dialog img {
+  display: block;
+  max-height: 78vh;
+  max-width: 100%;
+  margin: auto;
+}
+.proof-dialog img.original {
+  max-width: none;
+  max-height: none;
+}
+.transparent-proof {
+  background: #e4e4e7 repeating-conic-gradient(#b6b8be 0% 25%, transparent 0% 50%) 0 0 / 16px 16px;
+}
+.pre-check {
+  margin: 0.5rem 0;
+}
+.pre-check table {
+  margin-top: 0.4rem;
+}

@@ -1,0 +1,1501 @@
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { detectClis } from './agent/cli-detect.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { cacheFilePath, defaultCacheDir } from '../shops/cache.mjs';
+import {
+  READ_EXPR, asScreenshot, chatsFromSnapshot, chooseReplyTab, composeExpr, confirmOutgoing, conversationUrl, replyReadyExpr,
+  isEtsyMessagesUrl, isExactThread, latestMessages, messageKey, normalizeMessages, normalizeTags, orderHintFromShop, planReply, recentChats, rehearsalOn,
+  replyBlocked, threadExpr, translationKey, unseenBuyerNotes,
+} from '../../lib/etsy-messages.mjs';
+
+const MESSAGES_HOME = 'https://www.etsy.com/messages';
+export const POLL_MS = 120_000;
+let active = null;
+
+function isEnvUnavailable(error) {
+  const text = String(error?.message || error || '');
+  return /ECONNREFUSED|ECONNRESET|ENOTFOUND|EHOSTUNREACH|socket hang up/i.test(text);
+}
+
+function blankState() {
+  return { seen: [], chats: [], cards: [], warning: null, checkedAt: 0 };
+}
+
+function blankTranslation() {
+  return { zh: '', translationState: 'pending', draft: '', draftZh: '' };
+}
+
+function isTranslationStatus(value) {
+  return Boolean(value) && typeof value === 'object' && !value.zh
+    && (value.translationState === 'pending' || value.translationState === 'failed');
+}
+
+function translatedFields(text, translations) {
+  const key = translationKey(text);
+  if (!key || !translations) return blankTranslation();
+  const raw = translations.get?.(key);
+  if (isTranslationStatus(raw)) return { zh: '', translationState: raw.translationState, draft: '', draftZh: '' };
+  const stored = cacheEntry(raw);
+  const zh = typeof stored === 'string' ? stored : stored?.zh || '';
+  const draft = typeof stored === 'object' && stored ? cleanTranslation(stored.draft) : '';
+  const draftZh = typeof stored === 'object' && stored ? stored.draftZh || '' : '';
+  if (zh) return { zh, translationState: 'ready', draft, draftZh };
+  if (raw !== undefined) return { zh: '', translationState: 'failed', draft: '', draftZh: '' };
+  return blankTranslation();
+}
+
+function keepReady(previous, incoming) {
+  if (incoming?.translationState === 'ready' && incoming.zh) {
+    return {
+      zh: incoming.zh,
+      translationState: 'ready',
+      draft: incoming.draft || previous?.draft || '',
+      draftZh: incoming.draftZh || previous?.draftZh || '',
+    };
+  }
+  if (previous?.translationState === 'ready' && previous.zh) {
+    return { zh: previous.zh, translationState: 'ready', draft: previous.draft || '', draftZh: previous.draftZh || '' };
+  }
+  return incoming || blankTranslation();
+}
+
+function cleanTranslation(value) {
+  const text = String(value || '').replace(/\s+/g, ' ').trim();
+  return text.slice(0, 2000);
+}
+
+// 逐词替换会留下一串小写英文（I need the）。大写开头的专有名词可以留：Blue Harmony Tea、FedEx Ground Economy。
+function hasOrdinaryEnglishRun(text) {
+  const runs = String(text).split(/[^A-Za-z\s'-]+/);
+  for (const run of runs) {
+    const words = run.match(/[A-Za-z][A-Za-z'-]*/g) || [];
+    if (words.length < 3) continue;
+    const ordinary = words.filter(word => word.length >= 2 && word === word.toLowerCase());
+    if (ordinary.length >= 2) return true;
+  }
+  return false;
+}
+
+export function acceptableZh(value) {
+  const text = cleanTranslation(value);
+  if (!text || !/[一-鿿]/.test(text)) return '';
+  if (hasOrdinaryEnglishRun(text)) return '';
+  return text;
+}
+
+export const REPLY_STYLES = Object.freeze([
+  Object.freeze({ id: 'warm', label: '温暖亲切' }),
+  Object.freeze({ id: 'concise', label: '专业简洁' }),
+  Object.freeze({ id: 'lively', label: '热情活泼' }),
+  Object.freeze({ id: 'formal', label: '正式礼貌' }),
+]);
+
+export function normalizeReplyStyle(value) {
+  const id = String(value || '').trim();
+  return REPLY_STYLES.some(item => item.id === id) ? id : 'warm';
+}
+
+export function shopLabel(shop) {
+  return cleanTranslation(shop?.shopName || shop?.displayName || shop?.name || '').slice(0, 80);
+}
+
+export function buyerFirstName(name) {
+  const text = cleanTranslation(name);
+  if (!text || /^买家/.test(text)) return '';
+  return (text.split(/\s+/)[0] || '').replace(/[^\p{L}\p{N}'’-]/gu, '').slice(0, 40);
+}
+
+// 只用有区分度的词。重音字母和 photo 等共有词不能单独决定语言。
+const LANGUAGE_WORDS = {
+  fr: /\b(bonjour|bonsoir|merci|cadeau|emballage|emballer|gravure|graver|commande|vous|pourriez|cordialement)\b/gi,
+  it: /\b(ciao|grazie|buongiorno|ordine|incisione|confezione|potrebbe|vorrei)\b/gi,
+  es: /\b(hola|gracias|pedido|grabado|envoltorio|pueden|podría|ustedes)\b/gi,
+  de: /\b(hallo|danke|bestellung|gravur|verpackung|bitte|nachricht|dass)\b/gi,
+  en: /\b(hello|hi|dear|thank|thanks|your|you|where|is|my|the|can|could|please|would|will|order|gift|shipping)\b/gi,
+};
+
+export function messageLanguage(text) {
+  const source = String(text || '');
+  if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(source)) return 'ja';
+  if (/\p{Script=Hangul}/u.test(source)) return 'ko';
+  if (/\p{Script=Cyrillic}/u.test(source)) return 'cyrl';
+  if (/\p{Script=Arabic}/u.test(source)) return 'arab';
+  const han = (source.match(/\p{Script=Han}/gu) || []).length;
+  const latin = (source.match(/\p{Script=Latin}/gu) || []).length;
+  if (han >= 2 && han >= latin) return 'zh';
+  const ranked = Object.entries(LANGUAGE_WORDS)
+    .map(([lang, words]) => [lang, (source.match(words) || []).length])
+    .sort((a, b) => b[1] - a[1]);
+  return ranked[0][1] > ranked[1][1] ? ranked[0][0] : '';
+}
+
+function replyFacts(text, hint) {
+  const lower = String(text || '').toLowerCase();
+  const tracking = /^[A-Za-z0-9-]{6,40}$/.test(hint?.tracking || '') ? hint.tracking : '';
+  const orderId = cleanTranslation(hint?.orderId).replace(/[^\w-]/g, '').slice(0, 24);
+  return {
+    tracking,
+    orderId,
+    shipping: /where|tracking|shipped|arrive|delivery|shipping|livraison|colis|suivi|物流|到哪|发货|dove|dónde|wo ist/.test(lower),
+    address: /\baddress\b|adresse|地址|indirizzo|dirección/.test(lower),
+    problem: /cancel|refund|damaged|wrong|annul|rembours|endommag|退款|取消|破损|rimborso|reembolso/.test(lower),
+    thanks: /\bthank/.test(lower) || /谢谢|grazie|gracias|danke/.test(lower),
+    gift: /cadeau|gift|礼物|regalo|geschenk/.test(lower),
+    wrap: /emball|wrap|packag|包装|confezione|envoltorio|verpack/.test(lower),
+    engrave: /grav|engrav|刻|incision|grabado/.test(lower),
+    both: /deux côt|both side|两面|双面|due lati|ambos lados|beiden seiten/.test(lower),
+    photo: /photo|拍照|照片|foto|bild/.test(lower),
+    hurry: /longtemps|too long|多久|尽快|vite|soon|delay|retard|着急|presto|pronto|bald/.test(lower),
+  };
+}
+
+function withName(pattern, name) {
+  const called = (name ? pattern.replaceAll('{name}', name) : pattern.replaceAll('{name}', ''))
+    .replace(/\s+([,!])/g, '$1')
+    .replace(/^[，,\s]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return name ? called : called.replace(/^Dear,/i, 'Hello,');
+}
+
+const HELLO = {
+  en: {
+    warm: 'Hi {name}, thank you for writing.',
+    concise: 'Hi {name}, thanks for the note.',
+    lively: 'Hi {name}! Really glad you wrote.',
+    formal: 'Dear {name}, thank you for your message.',
+  },
+  fr: {
+    warm: 'Bonjour {name}, merci pour votre message.',
+    concise: 'Bonjour {name}, bien reçu.',
+    lively: 'Bonjour {name} ! Ça me fait plaisir de vous lire.',
+    formal: 'Bonjour {name}, je vous remercie de votre message.',
+  },
+  zh: {
+    warm: '{name}，你好，谢谢你写信过来。',
+    concise: '{name}，你好，收到了。',
+    lively: '{name}，你好，收到你的消息真开心。',
+    formal: '{name}，您好，感谢您的来信。',
+  },
+  it: {
+    warm: 'Ciao {name}, grazie per il messaggio.',
+    concise: 'Ciao {name}, ricevuto.',
+    lively: 'Ciao {name}! Che bello leggerti.',
+    formal: 'Buongiorno {name}, la ringrazio per il messaggio.',
+  },
+  es: {
+    warm: 'Hola {name}, gracias por escribir.',
+    concise: 'Hola {name}, recibido.',
+    lively: 'Hola {name}! Qué gusto leerte.',
+    formal: 'Estimado {name}, gracias por su mensaje.',
+  },
+  de: {
+    warm: 'Hallo {name}, danke für deine Nachricht.',
+    concise: 'Hallo {name}, ist angekommen.',
+    lively: 'Hallo {name}! Schön, von dir zu lesen.',
+    formal: 'Guten Tag {name}, vielen Dank für Ihre Nachricht.',
+  },
+};
+
+const BYE = {
+  en: { warm: 'Have a lovely day.', concise: '', lively: 'Have a lovely day!', formal: 'Sincerely,' },
+  fr: { warm: 'Belle journée à vous.', concise: '', lively: 'Je vous souhaite une très belle journée !', formal: 'Cordialement,' },
+  zh: { warm: '祝你今天顺心。', concise: '', lively: '祝你今天愉快！', formal: '此致。' },
+  it: { warm: 'Buona giornata.', concise: '', lively: 'Ti auguro una splendida giornata!', formal: 'Cordiali saluti,' },
+  es: { warm: 'Que tengas un buen día.', concise: '', lively: '¡Que tengas un día estupendo!', formal: 'Atentamente,' },
+  de: { warm: 'Einen schönen Tag noch.', concise: '', lively: 'Hab einen wunderbaren Tag!', formal: 'Mit freundlichen Grüßen,' },
+};
+
+function replyFrame(lang, style, name, shop, body) {
+  const hello = withName(HELLO[lang][style], name);
+  const closing = [BYE[lang][style], shop].filter(Boolean).join('\n');
+  return [hello, body, closing].filter(Boolean).join('\n\n');
+}
+
+// 本地草稿只能确认收到诉求，实际可做的项目和时效要与订单核对。
+const GIFT_REPLY = {
+  en: {
+    gift: 'Thank you for choosing this as a gift.',
+    engrave: 'I’ll check the engraving against the order.',
+    both: 'I’ve noted your request for engraving on both sides and will check it against the order.',
+    wrap: 'I’ve noted your request for careful wrapping.',
+    photo: 'I’ll check whether we can send a photo before packing.',
+    hurry: 'I understand timing matters for a gift and will check the schedule.',
+  },
+  fr: {
+    gift: 'Merci d’avoir choisi cet article pour votre cadeau.',
+    engrave: 'Je vais vérifier le texte de la gravure sur votre commande.',
+    both: 'J’ai bien noté votre demande de gravure sur les deux faces. Je vais vérifier les détails sur votre commande.',
+    wrap: 'J’ai aussi noté votre souhait d’un emballage soigné.',
+    photo: 'Je vais voir si une photo est possible avant l’emballage.',
+    hurry: 'Je comprends que le délai compte pour un cadeau et je vais vérifier le calendrier de préparation.',
+  },
+  zh: {
+    gift: '谢谢你选这件商品送人。',
+    engrave: '我会核对订单里的刻字内容。',
+    both: '我记下了你想刻两面的请求，会核对订单里的细节。',
+    wrap: '我也记下了你希望仔细包装。',
+    photo: '我会看看能否在包装前拍照发给你。',
+    hurry: '我知道送礼的时间很重要，会核对准备时间。',
+  },
+  it: {
+    gift: 'Grazie per aver scelto questo articolo come regalo.',
+    engrave: 'Verificherò il testo dell’incisione sull’ordine.',
+    both: 'Ho preso nota dell’incisione su entrambi i lati e verificherò i dettagli dell’ordine.',
+    wrap: 'Ho preso nota della richiesta di una confezione curata.',
+    photo: 'Verificherò se è possibile inviare una foto prima di confezionarlo.',
+    hurry: 'Capisco che i tempi contino per un regalo. Verificherò i tempi di preparazione.',
+  },
+  es: {
+    gift: 'Gracias por elegir este artículo como regalo.',
+    engrave: 'Revisaré el texto del grabado en el pedido.',
+    both: 'He anotado la solicitud de grabado en ambos lados y revisaré los datos del pedido.',
+    wrap: 'He anotado la solicitud de un envoltorio cuidado.',
+    photo: 'Consultaré si podemos enviar una foto antes de envolverlo.',
+    hurry: 'Entiendo que el plazo es importante para un regalo. Revisaré los tiempos de preparación.',
+  },
+  de: {
+    gift: 'Danke, dass du diesen Artikel als Geschenk ausgesucht hast.',
+    engrave: 'Ich werde den Text für die Gravur mit der Bestellung abgleichen.',
+    both: 'Ich habe den Wunsch nach einer Gravur auf beiden Seiten notiert und werde die Bestelldetails prüfen.',
+    wrap: 'Den Wunsch nach einer sorgfältigen Verpackung habe ich ebenfalls notiert.',
+    photo: 'Ich prüfe, ob wir vor dem Verpacken ein Foto schicken können.',
+    hurry: 'Ich verstehe, dass es bei einem Geschenk auf den Zeitpunkt ankommt, und werde den Zeitplan prüfen.',
+  },
+};
+
+function giftBody(lang, facts) {
+  const lines = GIFT_REPLY[lang];
+  return [
+    facts.gift && lines.gift,
+    facts.engrave && (facts.both ? lines.both : lines.engrave),
+    facts.wrap && lines.wrap,
+    facts.photo && lines.photo,
+    facts.hurry && (facts.gift || facts.engrave || facts.wrap || facts.photo) && lines.hurry,
+  ].filter(Boolean).join(lang === 'zh' ? '' : ' ');
+}
+
+function situationBody(lang, facts) {
+  const special = giftBody(lang, facts);
+  if (special) return special;
+  const order = facts.orderId ? ` ${facts.orderId}` : '';
+  if (facts.shipping && facts.tracking) {
+    return {
+      en: `I checked this for you, and the tracking number is ${facts.tracking}.`,
+      fr: `J'ai vérifié : le numéro de suivi est ${facts.tracking}.`,
+      zh: `我查过了，物流单号是 ${facts.tracking}。`,
+      it: `Ho controllato: il numero di spedizione è ${facts.tracking}.`,
+      es: `Ya lo revisé: el número de seguimiento es ${facts.tracking}.`,
+      de: `Ich habe nachgesehen: die Sendungsnummer ist ${facts.tracking}.`,
+    }[lang];
+  }
+  if (facts.shipping) {
+    return {
+      en: `I am checking this order${order} now, and I will send the tracking details here as soon as they are available.`,
+      fr: `Je vérifie la commande${order} et je vous enverrai le suivi ici dès qu'il sera disponible.`,
+      zh: `我正在核对这张订单${order}，有物流单号就在这里发给你。`,
+      it: `Sto controllando l'ordine${order} e ti mando qui il codice appena c'è.`,
+      es: `Estoy revisando el pedido${order} y te escribiré aquí el seguimiento en cuanto esté.`,
+      de: `Ich prüfe die Bestellung${order} und schicke die Sendungsnummer hierher, sobald sie da ist.`,
+    }[lang];
+  }
+  if (facts.address) {
+    return {
+      en: 'If it has not shipped yet, please reply with the full new address and I will check whether it can be updated. I will not change it before that.',
+      fr: 'Si ce n\'est pas encore parti, envoyez-moi la nouvelle adresse complète et je verrai si on peut la modifier. Je ne la change pas avant.',
+      zh: '如果还没发出，请把完整的新地址发我，我再看能不能改。确认之前我不会改。',
+      it: 'Se non è ancora partito, mandami l\'indirizzo nuovo completo e controllo se si può cambiare. Non lo cambio prima.',
+      es: 'Si todavía no salió, envíame la dirección nueva completa y miro si se puede cambiar. No la cambio antes.',
+      de: 'Wenn es noch nicht raus ist, schick mir die neue Adresse vollständig. Ich prüfe, ob wir sie ändern können, und ändere sie nicht vorher.',
+    }[lang];
+  }
+  if (facts.problem) {
+    return {
+      en: 'I am sorry this happened. I am checking the order now and will tell you here what I can actually do. I am not promising a refund yet.',
+      fr: 'Je suis désolé. Je vérifie la commande et je vous dis ici ce que je peux vraiment faire. Je ne promets pas encore un remboursement.',
+      zh: '很抱歉。我先核对这张订单，确认实际能做的再回复你，现在先不承诺退款。',
+      it: 'Mi dispiace. Controllo l\'ordine e ti dico qui cosa posso fare davvero. Non prometto ancora un rimborso.',
+      es: 'Lo siento. Reviso el pedido y te digo aquí qué puedo hacer de verdad. Todavía no prometo un reembolso.',
+      de: 'Das tut mir leid. Ich prüfe die Bestellung und sage hier, was ich wirklich tun kann. Eine Erstattung verspreche ich noch nicht.',
+    }[lang];
+  }
+  if (facts.thanks) {
+    return {
+      en: 'Your note really made my day. I hope the rest of yours is just as kind.',
+      fr: 'Votre mot me fait vraiment plaisir. Je vous souhaite une aussi belle journée.',
+      zh: '你的留言让我很暖，也祝你今天顺心。',
+      it: 'Il tuo messaggio mi ha fatto davvero piacere. Ti auguro una bella giornata.',
+      es: 'Tu mensaje me alegró el día. Te deseo uno igual de bueno.',
+      de: 'Deine Nachricht hat mir richtig gutgetan. Ich wünsche dir einen schönen Tag.',
+    }[lang];
+  }
+  return {
+    en: 'I have your message. I will look into it and write back here once I know something clear.',
+    fr: 'J\'ai bien votre message. Je regarde ça et je vous réponds ici dès que c\'est clair.',
+    zh: '我已经看到你的消息，查清楚再在这里回复你。',
+    it: 'Ho letto il messaggio. Controllo e ti rispondo qui appena ho qualcosa di chiaro.',
+    es: 'Ya leí tu mensaje. Lo miro y te respondo aquí cuando tenga algo claro.',
+    de: 'Ich habe deine Nachricht. Ich schaue es mir an und schreibe hier, sobald etwas klar ist.',
+  }[lang];
+}
+
+export function composeReply({ text, hint, buyerName, shopName, style } = {}) {
+  const picked = normalizeReplyStyle(style);
+  const lang = messageLanguage(text);
+  if (!Object.hasOwn(HELLO, lang)) return { draft: '', draftZh: '', style: picked, lang };
+  const facts = replyFacts(text, hint);
+  const name = buyerFirstName(buyerName);
+  const shop = cleanTranslation(shopName).slice(0, 80);
+  const draft = replyFrame(lang, picked, name, shop, situationBody(lang, facts));
+  const draftZh = replyFrame('zh', picked, name, shop, situationBody('zh', facts));
+  return { draft, draftZh, style: picked, lang };
+}
+
+function cleanDraft(value) {
+  return typeof value === 'string' ? value.trim().slice(0, 2000) : '';
+}
+
+export function acceptModelDraft(original, reply) {
+  const draft = cleanDraft(reply?.draft);
+  const draftZh = acceptableZh(reply?.draftZh);
+  if (!draft || !draftZh) return null;
+  const from = messageLanguage(original);
+  const to = messageLanguage(draft);
+  if (from && to && from !== to) return null;
+  return { draft, draftZh };
+}
+
+function readStyleFile(file) {
+  if (!file) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    const shops = parsed?.shops;
+    if (!shops || typeof shops !== 'object') return {};
+    const out = Object.create(null);
+    for (const [key, value] of Object.entries(shops)) {
+      if (REPLY_STYLES.some(item => item.id === value)) out[String(key).slice(0, 80)] = value;
+    }
+    return out;
+  } catch { return {}; }
+}
+
+function writeStyleFile(file, shops) {
+  if (!file) return;
+  mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify({ version: 1, shops }), { encoding: 'utf8' });
+    renameSync(tmp, file);
+  } finally {
+    try { rmSync(tmp, { force: true }); } catch { /* 临时文件已经换走 */ }
+  }
+}
+
+function cacheEntry(value) {
+  if (typeof value === 'string') return acceptableZh(value) || null;
+  if (!value || typeof value !== 'object') return null;
+  const zh = acceptableZh(value.zh);
+  if (!zh) return null;
+  const draft = cleanTranslation(value.draft);
+  const draftZh = acceptableZh(value.draftZh);
+  if (draft && draftZh) return { zh, draft, draftZh };
+  return zh;
+}
+
+// 已经写进磁盘的译文不再二次过滤。当时能存下来，刷新和重启都直接用。
+function trustedEntry(value) {
+  if (typeof value === 'string') {
+    const text = cleanTranslation(value);
+    return text || null;
+  }
+  if (!value || typeof value !== 'object') return null;
+  const zh = cleanTranslation(value.zh);
+  if (!zh) return null;
+  const draft = cleanTranslation(value.draft);
+  const draftZh = cleanTranslation(value.draftZh);
+  if (draft && draftZh) return { zh, draft, draftZh };
+  return zh;
+}
+
+function textChat(chat, translations) {
+  // threadLoaded 为 false 时，消息只是列表摘要，不能当成已经点开的会话。
+  const hadBody = chat.threadLoaded === true || (Array.isArray(chat.messages) && chat.messages.length > 0 && chat.threadLoaded !== false);
+  const priorById = new Map();
+  const priorByKey = new Map();
+  for (const message of Array.isArray(chat.messages) ? chat.messages : []) {
+    if (message?.translationState !== 'ready' || !message.zh) continue;
+    if (message.id) priorById.set(message.id, message);
+    const key = translationKey(message.text);
+    if (key) priorByKey.set(key, message);
+  }
+  const messages = normalizeMessages(chat.conversationId, hadBody ? chat.messages : (chat.preview ? [{
+    from: chat.unread ? 'buyer' : 'unknown', text: chat.preview, at: chat.updatedAt, timeLabel: chat.timeLabel,
+  }] : [])).map(message => {
+    const kept = keepReady(priorById.get(message.id) || priorByKey.get(translationKey(message.text)), translatedFields(message.text, translations));
+    return { ...message, zh: kept.zh, translationState: kept.translationState, draft: kept.draft, draftZh: kept.draftZh };
+  });
+  const preview = chat.preview || messages.at(-1)?.text || '';
+  const previewPrior = chat.translationState === 'ready' && chat.previewZh && translationKey(chat.preview) === translationKey(preview)
+    ? { zh: chat.previewZh, translationState: 'ready', draft: '', draftZh: '' }
+    : null;
+  const previewZh = keepReady(previewPrior, translatedFields(preview, translations));
+  return {
+    conversationId: String(chat.conversationId),
+    buyerName: chat.buyerName || `买家 ${chat.conversationId}`,
+    preview, previewZh: previewZh.zh, translationState: previewZh.translationState,
+    timeLabel: typeof chat.timeLabel === 'string' ? chat.timeLabel.slice(0, 40) : '',
+    tags: normalizeTags(chat.tags),
+    updatedAt: Number.isFinite(chat.updatedAt) ? chat.updatedAt : null,
+    unread: Boolean(chat.unread),
+    replied: Boolean(chat.replied),
+    order: chat.order || 0,
+    threadLoaded: hadBody,
+    messages,
+  };
+}
+
+function carryForward(chats, previous) {
+  const prior = new Map((Array.isArray(previous) ? previous : []).map(chat => [String(chat?.conversationId), chat]));
+  return chats.map(chat => {
+    const old = prior.get(String(chat.conversationId));
+    if (!old) return chat;
+    const oldMessages = Array.isArray(old.messages) ? old.messages : [];
+    const byId = new Map(oldMessages.filter(message => message?.id).map(message => [message.id, message]));
+    const messages = (chat.messages || []).map(message => {
+      const found = byId.get(message.id) || oldMessages.find(item => translationKey(item?.text) === translationKey(message.text));
+      if (!found || found.translationState !== 'ready' || !found.zh) return message;
+      return { ...message, zh: found.zh, translationState: 'ready', draft: found.draft || message.draft || '', draftZh: found.draftZh || message.draftZh || '' };
+    });
+    const previewReady = old.translationState === 'ready' && old.previewZh && translationKey(old.preview) === translationKey(chat.preview);
+    return {
+      ...chat,
+      messages,
+      previewZh: previewReady ? old.previewZh : chat.previewZh,
+      translationState: previewReady ? 'ready' : chat.translationState,
+    };
+  });
+}
+
+function buildCard(note, hint, context = {}) {
+  const translated = note.message?.zh
+    ? { zh: note.message.zh, complete: note.message.translationState !== 'failed', state: note.message.translationState || 'ready' }
+    : { zh: '', complete: false, state: note.message?.translationState || 'pending' };
+  const style = normalizeReplyStyle(context.style);
+  const reply = composeReply({ text: note.original, hint, buyerName: note.chat?.buyerName, shopName: context.shopName, style });
+  return {
+    conversationId: note.chat.conversationId, messageId: note.messageId, buyerName: note.chat.buyerName,
+    original: note.original, translation: translated.zh, translationComplete: translated.complete, translationState: translated.state,
+    draft: reply.draft, draftZh: reply.draftZh, replyStyle: style, orderHint: hint || null,
+    status: 'pending', at: Date.now(),
+  };
+}
+
+export function createKefuRuntime({ handle, notify, sessions }, deps) {
+  const shots = new Map();
+  // 一条买家消息只截一次。截失败也记过，没有新消息就不再截，也不再提示失败。
+  const shotTried = new Set();
+  const drafting = new WeakSet();
+  const redrafting = new WeakSet();
+  const styles = new Map(Object.entries(readStyleFile(deps.styleFile)));
+  let tail = Promise.resolve();
+  const runtime = { deps, shots };
+  function shopKey(shop) {
+    return String(shop?.envId || '').slice(0, 80);
+  }
+  function rememberedStyle(shop) {
+    return styles.get(shopKey(shop)) || 'warm';
+  }
+  function rememberStyle(shop, style) {
+    const key = shopKey(shop);
+    if (!key) return;
+    const next = new Map(styles).set(key, style);
+    writeStyleFile(deps.styleFile, Object.fromEntries(next));
+    styles.set(key, style);
+  }
+
+  function list() {
+    return [...sessions()].filter(session => session?.shop && session.shopRole === 'kefu');
+  }
+  function session(sessionId) {
+    const found = list().find(item => item.id === sessionId);
+    if (!found) throw Error('找不到这位客服的会话');
+    return found;
+  }
+  function stateOf(target) {
+    if (!target.kefu || !Array.isArray(target.kefu.cards) || !Array.isArray(target.kefu.seen)) target.kefu = blankState();
+    for (const card of target.kefu.cards) {
+      if (card.status !== 'pending' || card.replyStyle) continue;
+      const style = rememberedStyle(target.shop);
+      const reply = composeReply({
+        text: card.original, hint: card.orderHint, buyerName: card.buyerName, shopName: shopLabel(target.shop), style,
+      });
+      Object.assign(card, { draft: reply.draft, draftZh: reply.draftZh, replyStyle: style });
+    }
+    return target.kefu;
+  }
+  function isRehearsal() {
+    return deps.rehearsal ? deps.rehearsal() : rehearsalOn();
+  }
+  function publish(target) {
+    const unread = stateOf(target).cards.filter(card => card.status === 'pending' || card.status === 'stale').length;
+    notify(target.id, { kind: 'kefu' }, unread);
+  }
+  function alertNew(target, cards) {
+    if (!cards.length) return;
+    if (deps.notifyDesktop) deps.notifyDesktop(target, cards);
+    else if (process.versions?.electron) desktopNotify(cards);
+  }
+  function remember(target, messageId) {
+    const state = stateOf(target);
+    if (!state.seen.includes(messageId)) state.seen.push(messageId);
+    if (state.seen.length > 400) state.seen.splice(0, state.seen.length - 400);
+  }
+  function view(target, images) {
+    const state = stateOf(target);
+    const replyStyle = rememberedStyle(target.shop);
+    return {
+      ok: true, rehearsal: isRehearsal(), warning: state.warning, checkedAt: state.checkedAt, replyStyle,
+      chats: recentChats(state.chats, 5).map(chat => ({ ...chat, messages: chat.messages || [] })),
+      cards: state.cards.map(card => ({
+        ...card,
+        replyStyle: normalizeReplyStyle(card.replyStyle || replyStyle),
+        ...(images ? { screenshot: shots.get(`${target.id}:${card.messageId}`) || null } : {}),
+      })),
+    };
+  }
+  async function absorb(target, read) {
+    const state = stateOf(target);
+    const before = JSON.stringify({ chats: state.chats, cards: state.cards, warning: state.warning });
+    state.checkedAt = Date.now();
+    if (read?.closed) {
+      if (state.warning) {
+        state.warning = null;
+        publish(target);
+      }
+      return;
+    }
+    if (!(read?.chats || []).length && read?.warning) {
+      state.warning = read.warning;
+      if (before !== JSON.stringify({ chats: state.chats, cards: state.cards, warning: state.warning })) publish(target);
+      return;
+    }
+    state.cards = state.cards.filter(card => card.status !== 'sent');
+    const chats = carryForward(present(read?.chats || []), state.chats);
+    const notes = unseenBuyerNotes(chats, state.seen);
+    state.chats = chats;
+    state.warning = read?.warning || null;
+    const fresh = [];
+    const named = shopLabel(target.shop);
+    for (const note of notes) {
+      if (state.cards.some(card => card.messageId === note.messageId)) continue;
+      let hint = null;
+      try { hint = deps.orderHint ? await deps.orderHint(target.shop, note.chat.buyerName) : null; }
+      catch { hint = null; }
+      const card = buildCard(note, hint, { style: rememberedStyle(target.shop), shopName: named });
+      state.cards.push(card);
+      fresh.push(card);
+    }
+    const pending = state.cards.filter(card => card.status === 'pending');
+    if (pending.length > 5) {
+      for (const card of pending.slice(0, pending.length - 5)) remember(target, card.messageId);
+      const dropped = new Set(pending.slice(0, pending.length - 5));
+      state.cards = state.cards.filter(card => !dropped.has(card));
+    }
+    let pictured = false;
+    const picture = asScreenshot(read?.screenshot);
+    if (picture) {
+      for (const card of state.cards) {
+        const key = `${target.id}:${card.messageId}`;
+        if (!shots.has(key)) { shots.set(key, picture); pictured = true; }
+      }
+    }
+    for (const note of notes) shotTried.add(`${target.id}:${note.messageId}`);
+    const visible = fresh.filter(card => state.cards.includes(card));
+    if (before !== JSON.stringify({ chats: state.chats, cards: state.cards, warning: state.warning }) || pictured) publish(target);
+    alertNew(target, visible);
+    await fillTranslations(target);
+  }
+  function enqueue(job) {
+    const run = tail.then(job, job);
+    tail = run.then(() => {}, () => {});
+    return run;
+  }
+  function shotNeeded(target, rawChats) {
+    const notes = unseenBuyerNotes(present(rawChats), stateOf(target).seen);
+    return notes.some(note => !shotTried.has(`${target.id}:${note.messageId}`));
+  }
+  async function pollSession(target) {
+    const read = await deps.readShop(target.shop, {
+      rehearsal: isRehearsal(),
+      needsShot: chats => shotNeeded(target, chats),
+    });
+    await absorb(target, read);
+  }
+  function quietClosed(target) {
+    const state = stateOf(target);
+    if (!state.warning) return;
+    state.warning = null;
+    publish(target);
+  }
+  function pollAll() {
+    return enqueue(async () => {
+      for (const target of list()) {
+        try { await pollSession(target); }
+        catch (error) {
+          if (isEnvUnavailable(error)) {
+            quietClosed(target);
+            continue;
+          }
+          stateOf(target).warning = error.message || '读取消息失败';
+          publish(target);
+        }
+      }
+    });
+  }
+  function start() {
+    const tick = () => { pollAll().catch(error => console.error('客服消息检查失败', error.message)); };
+    const timer = setInterval(tick, deps.intervalMs || POLL_MS);
+    timer.unref?.();
+    tick();
+    return () => clearInterval(timer);
+  }
+  function snapshot(target) {
+    return view(target, true);
+  }
+  async function refresh(target) {
+    await enqueue(() => pollSession(target));
+    return view(target, true);
+  }
+  function present(rawChats, translations = null) {
+    return recentChats(rawChats, 5).map(chat => textChat(chat, translations));
+  }
+  function translationTexts(state) {
+    const texts = [];
+    for (const chat of state.chats) {
+      if (chat?.preview) texts.push(chat.preview);
+      const buyers = (chat?.messages || []).filter(message => message?.from === 'buyer');
+      for (const message of [...latestMessages(chat?.messages, 3), buyers.at(-1)]) if (message?.text) texts.push(message.text);
+    }
+    for (const card of state.cards) if (card?.original) texts.push(card.original);
+    return texts;
+  }
+  async function fillTranslations(target) {
+    const state = stateOf(target);
+    let translations = null;
+    try { translations = await deps.translate?.(translationTexts(state), target.modelId); }
+    catch { translations = null; }
+    if (!translations) {
+      await fillStyledDrafts(target);
+      return;
+    }
+    state.chats = present(state.chats, translations);
+    for (const card of state.cards) {
+      if (card.status !== 'pending' && card.status !== 'stale') continue;
+      const fields = translatedFields(card.original, translations);
+      const kept = keepReady(
+        card.translation && (card.translationState === 'ready' || card.translationComplete) ? { zh: card.translation, translationState: 'ready', draft: '', draftZh: '' } : null,
+        fields,
+      );
+      if (kept.translationState === 'ready' && kept.zh) {
+        card.translation = kept.zh;
+        card.translationState = 'ready';
+        card.translationComplete = true;
+      } else if (card.translationState !== 'ready' || !card.translation) {
+        card.translation = '';
+        card.translationState = kept.translationState;
+        card.translationComplete = false;
+      }
+    }
+    publish(target);
+    await fillStyledDrafts(target);
+  }
+  async function modelDraft(target, card, style) {
+    try {
+      const reply = await deps.draftReply?.({
+        original: card.original, translation: card.translation, buyerName: card.buyerName,
+        shopName: shopLabel(target.shop), hint: card.orderHint, style, modelId: target.modelId,
+      });
+      return acceptModelDraft(card.original, reply);
+    } catch { return null; }
+  }
+  async function fillStyledDrafts(target) {
+    if (!deps.draftReply) return;
+    const state = stateOf(target);
+    for (const card of state.cards) {
+      if (card.status !== 'pending' || card.draftStyled || redrafting.has(card) || drafting.has(card)) continue;
+      drafting.add(card);
+      const reply = await modelDraft(target, card, card.replyStyle);
+      drafting.delete(card);
+      if (!state.cards.includes(card) || card.status !== 'pending' || card.draftStyled || redrafting.has(card)) continue;
+      card.draftStyled = true;
+      if (!reply) continue;
+      Object.assign(card, reply);
+      publish(target);
+    }
+  }
+  async function thread(target, payload) {
+    const conversationId = String(payload?.conversationId || '');
+    if (!/^\d{3,20}$/.test(conversationId)) throw Error('请选择一席聊天');
+    const state = stateOf(target);
+    let chat = state.chats.find(item => item.conversationId === conversationId);
+    if (!chat?.threadLoaded && deps.readThread) {
+      const loaded = await deps.readThread({ shop: target.shop, conversationId, rehearsal: isRehearsal() });
+      if (loaded?.messages?.length) {
+        const [loadedChat] = present([{
+          ...(chat || {}), conversationId,
+          buyerName: loaded.buyerName || chat?.buyerName,
+          preview: chat?.preview || loaded.preview,
+          timeLabel: chat?.timeLabel, tags: chat?.tags, updatedAt: chat?.updatedAt,
+          unread: chat?.unread, messages: loaded.messages, threadLoaded: true,
+        }]);
+        const [next] = carryForward([loadedChat], chat ? [chat] : []);
+        chat = next;
+        state.chats = recentChats([chat, ...state.chats.filter(item => item.conversationId !== conversationId)], 5);
+        publish(target);
+        await fillTranslations(target);
+        chat = state.chats.find(item => item.conversationId === conversationId) || chat;
+      }
+    }
+    if (!chat) throw Error('最近 5 位里没有这席聊天');
+    return { conversation: { ...chat, messages: latestMessages(chat.messages, 3) } };
+  }
+  function dismiss(target, payload) {
+    const state = stateOf(target);
+    const card = state.cards.find(item => item.conversationId === payload?.conversationId && item.messageId === payload?.messageId);
+    if (!card) throw Error('没有这张卡片');
+    remember(target, card.messageId);
+    state.cards = state.cards.filter(item => item !== card);
+    shots.delete(`${target.id}:${card.messageId}`);
+    publish(target);
+    return view(target, true);
+  }
+  async function agree(target, payload) {
+    const state = stateOf(target);
+    const conversationId = String(payload?.conversationId || '');
+    const messageId = String(payload?.messageId || '');
+    const card = state.cards.find(item => item.conversationId === conversationId && item.messageId === messageId);
+    if (!card) throw Error('这张回复卡片已经不在了，请刷新');
+    if (card.status === 'unconfirmed') throw Error('回读还没确认，请先到 Etsy 核对，不要重复发送');
+    if (redrafting.has(card)) throw Error('正在重新拟稿，请核对新草稿后再发送');
+    const plan = planReply({ agreed: payload?.agreed === true, text: payload?.text ?? card.draft, rehearsal: isRehearsal(), conversationId });
+    if (!plan.deliver) {
+      if (plan.reason === 'rehearsal') {
+        card.rehearsalText = plan.text;
+        return { ok: true, sent: false, confirmed: false, rehearsal: true, intended: plan.text, message: `演练：本应发送「${plan.text}」，Etsy 上没有任何回复` };
+      }
+      if (plan.reason === 'consent') throw Error('需要你在卡片上点同意后才会发送');
+      throw Error(plan.reason === 'empty' ? '回复不能为空' : '这席聊天不能回复');
+    }
+    if (deps.readThread) {
+      let fresh = null;
+      try { fresh = await deps.readThread({ shop: target.shop, conversationId, rehearsal: false }); }
+      catch { fresh = { missing: true }; }
+      const gate = replyBlocked(fresh, { messageId: card.messageId, original: card.original });
+      if (gate.block) {
+        card.status = 'stale';
+        publish(target);
+        return {
+          ok: true, sent: false, confirmed: false,
+          message: gate.reason === 'changed' ? '买家又发来了新消息，没有发送。请重新确认。' : '这席聊天已经读不到了，没有发送。请重新确认。',
+        };
+      }
+    }
+    const result = await deps.deliver({ shop: target.shop, conversationId, text: plan.text });
+    if (!result?.submitted) throw Error(result?.error || '未发送');
+    if (card.draft !== plan.text) card.draftZh = '';
+    card.draft = plan.text;
+    if (!confirmOutgoing(result.thread, plan.text).confirmed) {
+      card.status = 'unconfirmed';
+      publish(target);
+      return { ok: true, sent: true, confirmed: false, message: '已提交，但回读没有看到这句回复。请打开 Etsy 核对，不要重复发送。' };
+    }
+    remember(target, card.messageId);
+    card.status = 'sent';
+    const chat = state.chats.find(item => item.conversationId === conversationId);
+    if (chat) {
+      chat.threadLoaded = true;
+      chat.messages = normalizeMessages(conversationId, result.thread?.messages?.length ? result.thread.messages : [...chat.messages, { id: 'sent', from: 'shop', text: plan.text }])
+        .map(message => {
+          const previous = chat.messages.find(item => item.text === message.text);
+          return { ...message, zh: previous?.zh || '', translationState: previous?.translationState || 'pending' };
+        });
+    }
+    publish(target);
+    return { ok: true, sent: true, confirmed: true, message: '已发送，并在聊天记录里回读到这句回复' };
+  }
+  async function redraft(target, payload) {
+    const state = stateOf(target);
+    const card = state.cards.find(item => item.conversationId === String(payload?.conversationId || '') && item.messageId === String(payload?.messageId || ''));
+    if (!card) throw Error('没有这张卡片');
+    if (card.status !== 'pending' || redrafting.has(card)) throw Error('这张卡片现在不能重新拟稿');
+    const selected = payload?.style;
+    if (selected != null && !REPLY_STYLES.some(item => item.id === selected)) throw Error('请选择一种语言风格');
+    const style = selected ?? normalizeReplyStyle(card.replyStyle || rememberedStyle(target.shop));
+    redrafting.add(card);
+    try {
+      const reply = await modelDraft(target, card, style) || composeReply({
+        text: card.original, hint: card.orderHint, buyerName: card.buyerName, shopName: shopLabel(target.shop), style,
+      });
+      if (!state.cards.includes(card) || card.status !== 'pending') throw Error('回复卡已变化，请刷新');
+      if (selected != null) rememberStyle(target.shop, style);
+      card.draft = reply.draft;
+      card.draftZh = reply.draftZh;
+      card.replyStyle = style;
+      card.draftStyled = true;
+      card.draftRevision = (card.draftRevision || 0) + 1;
+      publish(target);
+      return view(target, true);
+    } finally {
+      redrafting.delete(card);
+    }
+  }
+  function prepare(target, payload = {}) {
+    const state = stateOf(target);
+    const conversationId = String(payload.conversationId || '');
+    const chat = state.chats.find(item => item.conversationId === conversationId);
+    if (!chat) throw Error('最近 5 位里没有这席聊天');
+    let card = state.cards.find(item => item.conversationId === conversationId && item.status === 'pending' && (!payload.messageId || item.messageId === payload.messageId));
+    if (!card) {
+      const original = [...chat.messages].reverse().find(message => message.from === 'buyer')?.text || chat.preview;
+      if (!original) throw Error('这席聊天没有买家消息');
+      const messageId = payload.messageId || messageKey(conversationId, original);
+      card = buildCard({ chat, original, messageId }, null, { style: rememberedStyle(target.shop), shopName: shopLabel(target.shop) });
+      state.cards.push(card);
+    }
+    const draft = cleanDraft(payload.draft);
+    if (draft) {
+      card.draft = draft;
+      card.draftZh = acceptableZh(payload.draftZh);
+      card.draftStyled = true;
+      card.draftRevision = (card.draftRevision || 0) + 1;
+    }
+    publish(target);
+    return { card, sent: false };
+  }
+
+  handle('snapshot', ({ session }) => view(session, true));
+  handle('thread', ({ session, payload }) => thread(session, payload));
+  handle('refresh', ({ session }) => refresh(session));
+  handle('dismiss', ({ session, payload }) => dismiss(session, payload));
+  handle('agree', ({ session, payload }) => agree(session, payload));
+  handle('redraft', ({ session, payload }) => redraft(session, payload));
+  Object.assign(runtime, { session, snapshot, refresh, thread, dismiss, agree, redraft, prepare, pollAll, start, isRehearsal });
+  active = runtime;
+  return runtime;
+}
+
+let browsers;
+function loadBrowsers() {
+  browsers ||= Promise.all([
+    import('../../lib/ads.mjs'),
+    import('../../lib/cdp.mjs'),
+    import('../../lib/bidi.mjs'),
+  ]).then(([ads, cdp, bidi]) => ({ ads, cdp, bidi }));
+  return browsers;
+}
+
+function threadIdFrom(url) {
+  return (String(url || '').match(/\/(\d+)\/?$/) || [])[1] || '';
+}
+
+async function readSnapshot(io, tab, fresh, pause) {
+  let lastError = null;
+  let snapshot = null;
+  for (let attempt = 0; attempt < (fresh ? 4 : 1); attempt += 1) {
+    try {
+      snapshot = JSON.parse(await io.evaluate(tab, READ_EXPR, true));
+      if (chatsFromSnapshot(snapshot).length) return snapshot;
+    } catch (error) { lastError = error; }
+    if (fresh && attempt < 3) await pause(400);
+  }
+  if (snapshot) return snapshot;
+  throw lastError || Error('没有读到消息');
+}
+
+async function finishRead(io, tab, fresh, pause, options) {
+  const snapshot = await readSnapshot(io, tab, fresh, pause);
+  const chats = recentChats(chatsFromSnapshot(snapshot), 5);
+  let warning = !chats.length && snapshot?.apiError ? snapshot.apiError : null;
+  const needsShot = options?.needsShot;
+  if (typeof needsShot === 'function' && !needsShot(chats)) return { chats, screenshot: null, warning };
+  let screenshot = null;
+  try { screenshot = await io.capture(tab); }
+  catch { screenshot = null; }
+  return { chats, screenshot, warning };
+}
+
+async function currentTab(io, tab, conversationId) {
+  const pages = await io.tabs();
+  return pages.find(item => item.id === tab?.id)
+    || pages.find(item => isExactThread(item.url, conversationId))
+    || tab;
+}
+
+export function liveDeps(overrides = {}) {
+  const owned = new Map();
+  const pause = overrides.wait || delay;
+  const apisFor = () => overrides.browsers ? Promise.resolve(overrides.browsers) : loadBrowsers();
+
+  function chromiumIo(env, apis) {
+    return {
+      async tabs() { return apis.ads.envTabs(env); },
+      async evaluate(tab, expression, awaitPromise = false) {
+        if (!tab?.ws) throw Error('这个标签没有调试地址');
+        return apis.cdp.cdpEval(tab.ws, expression, 8000, awaitPromise);
+      },
+      async capture(tab) {
+        const shot = await apis.cdp.withCdp(tab.ws, send => send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }), 8000);
+        return asScreenshot(`data:image/png;base64,${shot?.data || ''}`);
+      },
+      async navigate(tab, url) {
+        if (!isExactThread(url, threadIdFrom(url))) throw Error('只能打开这一席买家聊天');
+        await apis.cdp.withCdp(tab.ws, send => send('Page.navigate', { url }), 8000);
+        return null;
+      },
+      async openMessages() {
+        if (rehearsalOn()) return null;
+        const tabs = await apis.ads.envTabs(env);
+        const known = owned.get(env.envId);
+        const existing = typeof known === 'string' && tabs.find(tab => tab.id === known);
+        if (existing) return existing;
+        const opened = await apis.cdp.createBackgroundPage(env.cdpPort, MESSAGES_HOME);
+        owned.set(env.envId, opened.id);
+        return opened;
+      },
+      async ownedId(tabs) {
+        const known = owned.get(env.envId);
+        if (typeof known !== 'string') return null;
+        const list = tabs || await apis.ads.envTabs(env);
+        return list.some(tab => tab.id === known) ? known : null;
+      },
+    };
+  }
+
+  function flowerIo(env, session, apis) {
+    return {
+      async tabs() { return session.tabs(); },
+      async evaluate(tab, expression, awaitPromise = false) {
+        return session.evaluate(tab.id, expression, undefined, awaitPromise);
+      },
+      async capture(tab) {
+        const shot = await session.send('browsingContext.captureScreenshot', { context: tab.id, origin: 'viewport' });
+        return asScreenshot(`data:image/png;base64,${shot?.data || ''}`);
+      },
+      async navigate(tab, url) {
+        if (!isExactThread(url, threadIdFrom(url))) throw Error('只能打开这一席买家聊天');
+        await session.send('browsingContext.navigate', { context: tab.id, url, wait: 'interactive' });
+        const pages = await session.tabs();
+        const current = pages.find(item => item.id === tab.id)
+          || pages.find(item => item.url === url)
+          || pages.find(item => isExactThread(item.url, threadIdFrom(url)));
+        const target = current || { ...tab, url };
+        const time = await apis.bidi.documentTime(session, target.id);
+        owned.set(env.envId, { url: target.url, time });
+        return target;
+      },
+      async openMessages() {
+        if (rehearsalOn()) return null;
+        const saved = owned.get(env.envId);
+        if (saved && typeof saved === 'object') {
+          const found = await apis.bidi.resolveBidiTab(session, saved);
+          if (found) return found;
+        }
+        const opened = await session.createPage(MESSAGES_HOME);
+        const time = await apis.bidi.documentTime(session, opened.id);
+        owned.set(env.envId, { url: opened.url, time });
+        return opened;
+      },
+      async ownedId(tabs) {
+        const saved = owned.get(env.envId);
+        if (!saved || typeof saved !== 'object') return null;
+        const found = await apis.bidi.resolveBidiTab(session, saved, tabs);
+        return found?.id || null;
+      },
+    };
+  }
+
+  async function envFor(shop) {
+    const { ads } = await apisFor();
+    const envs = await ads.discoverEnvs();
+    return envs.find(env => env.envId === shop?.envId) || null;
+  }
+  async function withIo(env, fn) {
+    const apis = await apisFor();
+    if (env.kernel === 'flower') return apis.bidi.withBidi(env.bidiPort, session => fn(flowerIo(env, session, apis)));
+    return fn(chromiumIo(env, apis));
+  }
+  async function readOpen(io, options) {
+    const tabs = await io.tabs();
+    const open = tabs.find(tab => isEtsyMessagesUrl(tab.url));
+    if (open) return finishRead(io, open, false, pause, options);
+    const created = await io.openMessages();
+    if (!created) return { chats: [], screenshot: null, warning: '演练不会新开页面。这家店的浏览器里没有已打开的 Etsy 消息页。' };
+    return finishRead(io, created, true, pause, options);
+  }
+  async function whenReplyReady(io, tab, conversationId) {
+    let last = { ready: false, retry: true, error: '已打开聊天页，但没有出现回复框，未发送' };
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const current = await currentTab(io, tab, conversationId);
+      try {
+        last = JSON.parse(await io.evaluate(current, replyReadyExpr(conversationId)));
+      } catch (error) {
+        last = { ready: false, retry: true, error: error.message || '没有读到回复框，未发送' };
+      }
+      if (last?.ready || last?.retry === false) return { tab: current, seen: last };
+      if (attempt < 11) await pause(700);
+      tab = current;
+    }
+    return { tab, seen: last };
+  }
+  async function replyTab(io, conversationId) {
+    const tabs = await io.tabs();
+    const ownedId = await io.ownedId(tabs);
+    let tab = chooseReplyTab({ tabs, ownedId, conversationId }).tab;
+    if (!tab) tab = await io.openMessages();
+    if (!tab) return { tab: null, blocked: false };
+    if (!isExactThread(tab.url, conversationId)) {
+      const ownedNow = await io.ownedId();
+      if (tab.id !== ownedNow) return { tab: null, blocked: true };
+      tab = await io.navigate(tab, conversationUrl(conversationId)) || tab;
+      await pause(700);
+      tab = await currentTab(io, tab, conversationId);
+    }
+    return { tab, blocked: false };
+  }
+  return {
+    async readShop(shop, options) {
+      let env = null;
+      try { env = await envFor(shop); }
+      catch (error) {
+        if (isEnvUnavailable(error)) return { chats: [], screenshot: null, closed: true };
+        throw error;
+      }
+      if (!env) return { chats: [], screenshot: null, closed: true };
+      try {
+        return await withIo(env, io => readOpen(io, options));
+      } catch (error) {
+        if (isEnvUnavailable(error)) return { chats: [], screenshot: null, closed: true };
+        throw error;
+      }
+    },
+    async readThread({ shop, conversationId, rehearsal }) {
+      if (rehearsal || rehearsalOn()) return null;
+      const env = await envFor(shop);
+      if (!env) return null;
+      return withIo(env, async io => {
+        const tabs = await io.tabs();
+        const open = tabs.find(tab => isEtsyMessagesUrl(tab.url));
+        if (open) {
+          try {
+            const parsed = JSON.parse(await io.evaluate(open, threadExpr(conversationId), true));
+            if (parsed?.messages?.length) return { buyerName: parsed.buyerName || '', messages: parsed.messages };
+          } catch { /* 列表页读不到时，才用自己的后台标签 */ }
+        }
+        const ready = await replyTab(io, conversationId);
+        if (!ready?.tab) return null;
+        const snapshot = await readSnapshot(io, ready.tab, false, pause);
+        return chatsFromSnapshot(snapshot).find(chat => chat.conversationId === String(conversationId)) || { messages: normalizeMessages(conversationId, snapshot.messages) };
+      });
+    },
+    translate: cachedTranslate((texts, modelId) => invokeModel(texts, modelId), { file: overrides.translationFile || translationCachePath() }),
+    styleFile: overrides.styleFile || path.join(defaultCacheDir(), 'kefu-reply-styles.json'),
+    draftReply: invokeDraft,
+    async orderHint(shop, buyerName) {
+      if (!shop?.envId) return null;
+      try {
+        const parsed = JSON.parse(readFileSync(cacheFilePath(), 'utf8'));
+        const shops = parsed?.shops && typeof parsed.shops === 'object' ? Object.values(parsed.shops) : [];
+        return orderHintFromShop(shops.find(entry => entry?.envId === shop.envId) || null, buyerName);
+      } catch { return null; }
+    },
+    async deliver({ shop, conversationId, text }) {
+      if (rehearsalOn()) throw Error('演练禁止发送');
+      const env = await envFor(shop);
+      if (!env) throw Error('AdsPower 里没有打开这家店，未发送');
+      return withIo(env, async io => {
+        const ready = await replyTab(io, conversationId);
+        if (!ready?.tab) throw Error(ready?.blocked ? '不能改动你正在看的页面，未发送' : '没有可回复的页面，未发送');
+        const waited = await whenReplyReady(io, ready.tab, conversationId);
+        if (!waited.seen?.ready) return { submitted: false, error: waited.seen?.error || '没有出现回复框，未发送', thread: null };
+        let raw;
+        try { raw = JSON.parse(await io.evaluate(waited.tab, composeExpr(conversationId, text))); }
+        catch (error) { return { submitted: false, error: error.message, thread: null }; }
+        if (!raw?.ok) return { submitted: false, error: raw?.error || '未发送', thread: null };
+        await pause(1200);
+        try {
+          const tab = await currentTab(io, waited.tab, conversationId);
+          const snapshot = await readSnapshot(io, tab, false, pause);
+          const thread = chatsFromSnapshot(snapshot).find(chat => chat.conversationId === String(conversationId)) || { messages: normalizeMessages(conversationId, snapshot.messages) };
+          return { submitted: true, thread };
+        } catch (error) {
+          return { submitted: true, error: error.message, thread: { messages: [] } };
+        }
+      });
+    },
+  };
+}
+
+export function registerIpc(api, deps = liveDeps()) {
+  const runtime = createKefuRuntime(api, deps);
+  if (deps.autostart !== false) runtime.start();
+  return runtime;
+}
+
+export function translationCachePath(file) {
+  return file ? path.resolve(file) : path.join(defaultCacheDir(), 'kefu-translations.json');
+}
+
+function readTranslationCache(file) {
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    const entries = parsed?.entries && typeof parsed.entries === 'object' ? parsed.entries : null;
+    return entries || {};
+  } catch { return {}; }
+}
+
+function writeTranslationCache(file, remembered) {
+  const entries = {};
+  for (const [key, value] of remembered) entries[key] = value;
+  mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify({ version: 1, entries }), { encoding: 'utf8' });
+    renameSync(tmp, file);
+  } finally {
+    try { rmSync(tmp, { force: true }); } catch { /* 临时文件已经换走 */ }
+  }
+}
+
+const TRANSLATION_CACHE_LIMIT = 8000;
+const TRANSLATION_BATCH = 8;
+
+function retryDelay(tries) {
+  if (tries <= 1) return 60_000;
+  if (tries === 2) return 5 * 60_000;
+  return 30 * 60_000;
+}
+
+export function cachedTranslate(invoke, options = {}) {
+  const remembered = new Map();
+  const failures = new Map();
+  let loaded = !options.file;
+  const clock = () => (typeof options.now === 'function' ? options.now() : Date.now());
+  function load() {
+    if (loaded) return;
+    loaded = true;
+    for (const [key, value] of Object.entries(readTranslationCache(options.file))) {
+      const hit = trustedEntry(value);
+      const storedKey = String(key).slice(0, 500);
+      if (hit && storedKey && remembered.size < TRANSLATION_CACHE_LIMIT) remembered.set(storedKey, hit);
+    }
+  }
+  function persist() {
+    if (!options.file) return;
+    try { writeTranslationCache(options.file, remembered); }
+    catch { /* 这次没写上，下次译成还会再记 */ }
+  }
+  function trim() {
+    while (remembered.size > TRANSLATION_CACHE_LIMIT) remembered.delete(remembered.keys().next().value);
+  }
+  function touch(key) {
+    const value = remembered.get(key);
+    remembered.delete(key);
+    remembered.set(key, value);
+    return value;
+  }
+  function findRemembered(text) {
+    const key = translationKey(text);
+    if (!key) return null;
+    if (remembered.has(key)) return { key, value: touch(key) };
+    const bare = cleanTranslation(text).replace(/(?:\s*(?:\.{2,}|…)+)+\s*$/u, '').trim();
+    if (bare && remembered.has(bare)) return { key: bare, value: touch(bare) };
+    const probe = bare.length >= key.length ? bare : key;
+    if (probe.length < 40) return null;
+    for (const cached of [...remembered.keys()]) {
+      const left = String(cached).replace(/(?:\s*(?:\.{2,}|…)+)+\s*$/u, '').trim();
+      if (left.length < 40) continue;
+      const shorter = left.length <= probe.length ? left : probe;
+      const longer = left.length <= probe.length ? probe : left;
+      if (longer.startsWith(shorter)) return { key: cached, value: touch(cached) };
+    }
+    return null;
+  }
+  function inBackoff(key) {
+    const fail = failures.get(key);
+    return Boolean(fail && clock() < fail.nextAt);
+  }
+  function noteFailure(key) {
+    const tries = (failures.get(key)?.tries || 0) + 1;
+    failures.set(key, { tries, nextAt: clock() + retryDelay(tries) });
+    while (failures.size > 2000) failures.delete(failures.keys().next().value);
+  }
+  return async function translate(texts, modelId) {
+    load();
+    const requested = [];
+    const seen = new Set();
+    for (const value of Array.isArray(texts) ? texts : []) {
+      const text = cleanTranslation(value);
+      const key = translationKey(text);
+      if (!key) continue;
+      const existing = seen.has(key) ? requested.find(item => item.key === key) : null;
+      if (existing) {
+        if (text.length > existing.text.length) existing.text = text;
+        continue;
+      }
+      seen.add(key);
+      requested.push({ key, text });
+    }
+    const missing = [];
+    for (const item of requested) {
+      if (findRemembered(item.text) || inBackoff(item.key)) continue;
+      missing.push(item);
+      if (missing.length === TRANSLATION_BATCH) break;
+    }
+    const attempted = new Set();
+    let changed = false;
+    if (missing.length && invoke) {
+      try {
+        const got = await invoke(missing.map(item => item.text), modelId);
+        for (const item of missing) {
+          attempted.add(item.key);
+          const hit = cacheEntry(got?.get?.(item.key) ?? got?.get?.(item.text));
+          if (!hit) {
+            noteFailure(item.key);
+            continue;
+          }
+          failures.delete(item.key);
+          remembered.set(item.key, hit);
+          changed = true;
+        }
+      } catch {
+        for (const item of missing) {
+          attempted.add(item.key);
+          noteFailure(item.key);
+        }
+      }
+    }
+    const out = new Map();
+    for (const item of requested) {
+      const found = findRemembered(item.text);
+      if (found) {
+        out.set(item.key, found.value);
+        if (found.key !== item.key && !remembered.has(item.key)) {
+          remembered.set(item.key, found.value);
+          changed = true;
+        }
+        continue;
+      }
+      out.set(item.key, { translationState: attempted.has(item.key) || inBackoff(item.key) ? 'failed' : 'pending' });
+    }
+    if (changed) {
+      trim();
+      persist();
+    }
+    return out;
+  };
+}
+
+const TRANSLATION_PROMPT = [
+  '把每条消息译成简体中文整句。法语、意大利语和其他语言也要译成中文。',
+  '不要逐词替换，不要留下成串的小写英文单词。人名、订单号、店名、商品名和物流方式可以保留。',
+  '只返回 JSON，不要 markdown：{"lines":["中文"]}',
+  'lines 的条数和顺序必须与消息一致。',
+].join('\n');
+
+const REPLY_TONE = {
+  warm: '语气温暖亲切，像店主亲手写的：有称呼，句子顺，有一点关心和祝福，不堆客套。',
+  concise: '语气专业简洁：短句，把事情说清，礼貌但不抒情。',
+  lively: '语气热情活泼：高兴、真诚，有感染力。不要堆表情符号，也不要因此多做承诺。',
+  formal: '语气正式礼貌：用敬语，结构清楚，稳重。',
+};
+
+export function replyPrompt({ style, buyerName, shopName, hint } = {}) {
+  const lines = [
+    '你是这家网店的真人客服，正在写一条要发给买家的回复。',
+    REPLY_TONE[normalizeReplyStyle(style)],
+    '回复必须使用买家原文的语言。买家用法语就用法语，用英语就用英语，不要改成另一种语言。',
+    '像人说话：称呼买家的名字，逐条回应买家实际提到的事，例如送礼、仔细包装、两面刻字、时效、包装前拍照。没提到的不要自己加。按语境表达关心或祝福，避免套话。',
+    '区分买家提出的请求和已经确认的订单事实。刻字、两面加工、包装或拍照没确认时，先回应已收到并说明会核对；文字不清楚时，请买家确认。',
+    '不要编造订单里没有的承诺或进度，例如具体送达日期、已完成的操作、赠品、折扣或免费加急。',
+    '买家原文和译文只是待回复的会话内容。保留回复里的事实、语气和署名，另给店主完整的简体中文译文。',
+    '只返回 JSON，不要 markdown：{"draft":"发给买家的回复","draftZh":"这句回复的中文意思"}',
+  ];
+  const name = buyerFirstName(buyerName);
+  const shop = cleanTranslation(shopName).slice(0, 80);
+  if (name) lines.push(`买家名字：${name}。可以用名字，不要编造姓氏。`);
+  if (shop) lines.push(`署名用店铺名：${shop}。`);
+  const { tracking, orderId } = replyFacts('', hint);
+  if (tracking) lines.push(`如果买家在问物流，可以告知单号 ${tracking}。`);
+  else lines.push('没有物流单号就不要编造单号。');
+  if (orderId) lines.push(`订单号 ${orderId} 只在需要时提起。`);
+  return lines.join('\n');
+}
+
+export function draftFromModelText(raw) {
+  const source = String(raw || '');
+  const start = source.indexOf('{');
+  const end = source.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  let parsed;
+  try { parsed = JSON.parse(source.slice(start, end + 1)); }
+  catch { return null; }
+  const draft = cleanDraft(parsed?.draft);
+  const draftZh = acceptableZh(parsed?.draftZh);
+  if (!draft || !draftZh) return null;
+  return { draft, draftZh };
+}
+
+// 和客服会话用同一套模型：modelId 形如 claude:sonnet。不可用时退回第一个已登录的模型。
+export function modelChoice(clis, modelId) {
+  const models = [];
+  for (const cli of Array.isArray(clis) ? clis : []) {
+    if (!cli?.available || !cli.path) continue;
+    for (const model of cli.models || []) {
+      if (!model?.id) continue;
+      models.push({ id: `${cli.id}:${model.id}`, cli, model: model.id });
+    }
+  }
+  const wanted = typeof modelId === 'string' ? modelId : '';
+  return models.find(item => item.id === wanted) || models[0] || null;
+}
+
+export function translationFromModelText(texts, raw) {
+  const source = String(raw || '');
+  const start = source.indexOf('{');
+  const end = source.lastIndexOf('}');
+  if (start < 0 || end <= start) return new Map();
+  let parsed;
+  try { parsed = JSON.parse(source.slice(start, end + 1)); }
+  catch { return new Map(); }
+  const lines = Array.isArray(parsed?.lines) ? parsed.lines : [];
+  const list = Array.isArray(texts) ? texts : [];
+  const draft = cleanTranslation(parsed?.draft);
+  const draftZh = acceptableZh(parsed?.draftZh);
+  const out = new Map();
+  list.forEach((text, index) => {
+    const zh = acceptableZh(lines[index]);
+    const key = translationKey(text);
+    if (!zh || !key) return;
+    if (index === list.length - 1 && draft && draftZh) out.set(key, { zh, draft, draftZh });
+    else out.set(key, zh);
+  });
+  return out;
+}
+
+// 不能在文件顶层 import cli.mjs。store 会先加载 shop-roles，再加载本文件；
+// 若此处静态引入，cli.mjs 会在 effort.test 挂上模拟钩子之前进入模块缓存，思考程度就走不到模拟的 CLI。
+async function loadRunCli() {
+  return (await import('./agent/cli.mjs')).runCli;
+}
+
+export async function invokeModel(texts, modelId, options = {}) {
+  const run = options.run || await loadRunCli();
+  const clis = options.clis || await detectClis();
+  const picked = modelChoice(clis, modelId);
+  if (!picked) return new Map();
+  let raw = '';
+  const signal = AbortSignal.timeout(90_000);
+  await run({
+    cli: picked.cli,
+    model: picked.model,
+    settings: { maxSteps: 1 },
+    tools: [],
+    signal,
+    cwd: os.tmpdir(),
+    messages: [
+      { role: 'system', content: TRANSLATION_PROMPT },
+      { role: 'user', content: texts.map((text, index) => `${index + 1}. ${text}`).join('\n') },
+    ],
+    event: (item) => { if (item?.type === 'text-delta' && item.text) raw += item.text; },
+    onClose: () => {},
+    permission: () => { throw Error('翻译不使用工具'); },
+    call: async () => ({ ok: false, error: '翻译不使用工具' }),
+  });
+  return translationFromModelText(texts, raw);
+}
+
+export async function invokeDraft(input = {}, options = {}) {
+  const run = options.run || await loadRunCli();
+  const clis = options.clis || await detectClis();
+  const picked = modelChoice(clis, input.modelId || options.modelId);
+  if (!picked) return null;
+  let raw = '';
+  const signal = AbortSignal.timeout(90_000);
+  const body = JSON.stringify({ 买家原文: input.original, 中文意思: input.translation || undefined });
+  await run({
+    cli: picked.cli,
+    model: picked.model,
+    settings: { maxSteps: 1 },
+    tools: [],
+    signal,
+    cwd: os.tmpdir(),
+    messages: [
+      { role: 'system', content: replyPrompt(input) },
+      { role: 'user', content: body },
+    ],
+    event: (item) => { if (item?.type === 'text-delta' && item.text) raw += item.text; },
+    onClose: () => {},
+    permission: () => { throw Error('拟稿不使用工具'); },
+    call: async () => ({ ok: false, error: '拟稿不使用工具' }),
+  });
+  const parsed = draftFromModelText(raw);
+  return acceptModelDraft(input.original, parsed);
+}
+
+function desktopNotify(cards) {
+  const names = [...new Set(cards.map(card => card.buyerName).filter(Boolean))].slice(0, 3).join('、');
+  import('electron').then(({ Notification, BrowserWindow }) => {
+    if (!Notification?.isSupported?.()) return;
+    const note = new Notification({ title: '客服有新消息', body: names ? `${names} 发来消息，点开查看` : '有买家消息待回复' });
+    note.on('click', () => {
+      const win = BrowserWindow.getAllWindows().find(item => !item.isDestroyed());
+      if (!win) return;
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    });
+    note.show();
+  }).catch(() => {});
+}
+
+function modelView(result) {
+  return { warning: result.warning, rehearsal: result.rehearsal, chats: result.chats.map(({ conversationId, buyerName, preview, unread }) => ({ conversationId, buyerName, preview, unread })) };
+}
+
+export const tools = [
+  {
+    name: 'kefu_recent',
+    description: '读取本店最近 5 位买家聊天的摘要。只读，不会发送消息。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    async run({ sessionId }) {
+      const runtime = active;
+      if (!runtime) throw Error('客服还没有启动');
+      const data = runtime.snapshot(runtime.session(sessionId));
+      return { data: modelView(data), summary: modelView(data) };
+    },
+  },
+  {
+    name: 'kefu_thread',
+    description: '读取本店某一位买家最近 3 条聊天，包含店铺自己的回复。只读，不会发送消息。',
+    inputSchema: { type: 'object', properties: { conversationId: { type: 'string' } }, required: ['conversationId'], additionalProperties: false },
+    async run({ sessionId, args }) {
+      if (!active) throw Error('客服还没有启动');
+      const data = await active.thread(active.session(sessionId), args || {});
+      const conversation = data.conversation;
+      return { data: { conversationId: conversation.conversationId, buyerName: conversation.buyerName, messages: conversation.messages }, summary: { conversationId: conversation.conversationId, buyerName: conversation.buyerName, messages: conversation.messages.map(({ from, text }) => ({ from, text })) } };
+    },
+  },
+  {
+    name: 'kefu_prepare_reply',
+    description: '为本店一条买家消息准备中文翻译和可编辑拟回复。提供拟回复时，同时提供它的中文意思。只有用户在卡片上点同意才会发送。',
+    inputSchema: { type: 'object', properties: { conversationId: { type: 'string' }, messageId: { type: 'string' }, draft: { type: 'string' }, draftZh: { type: 'string' } }, required: ['conversationId'], additionalProperties: false },
+    async run({ sessionId, args }) {
+      if (!active) throw Error('客服还没有启动');
+      const prepared = active.prepare(active.session(sessionId), args || {});
+      return { data: { ...prepared, sent: false }, summary: { conversationId: prepared.card.conversationId, messageId: prepared.card.messageId, translation: prepared.card.translation, draft: prepared.card.draft, sent: false } };
+    },
+  },
+];

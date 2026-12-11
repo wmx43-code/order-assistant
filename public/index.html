@@ -1,0 +1,529 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>订单工作台</title>
+<style>
+  :root {
+    --bg:#f6f7f9; --card:#fff; --ink:#1f2328; --mute:#6b7280; --line:#e5e7eb;
+    --ok:#15803d; --ok-bg:#ecfdf3; --ok-bd:#bbf7d0;
+    --bad:#b91c1c; --bad-bg:#fef2f2; --bad-bd:#fecaca;
+    --warn:#b45309; --warn-bg:#fffbeb; --warn-bd:#fde68a;
+    --na:#4b5563; --na-bg:#f3f4f6; --na-bd:#d1d5db;
+    --accent:#2563eb;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg:#14161a; --card:#1c1f25; --ink:#e6e8eb; --mute:#98a1ad; --line:#2d323b;
+      --ok:#4ade80; --ok-bg:rgba(74,222,128,.12); --ok-bd:rgba(74,222,128,.3);
+      --bad:#f87171; --bad-bg:rgba(248,113,113,.13); --bad-bd:rgba(248,113,113,.35);
+      --warn:#fbbf24; --warn-bg:rgba(251,191,36,.12); --warn-bd:rgba(251,191,36,.32);
+      --na:#cbd5e1; --na-bg:rgba(148,163,184,.12); --na-bd:rgba(148,163,184,.28);
+      --accent:#60a5fa;
+    }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif; }
+  header { position:sticky; top:0; z-index:5; background:var(--card); border-bottom:1px solid var(--line); padding:10px 20px; display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; }
+  header h1 { font-size:16px; margin:0 6px 0 0; }
+  .pill { display:inline-flex; align-items:center; gap:6px; padding:2px 10px; border:1px solid var(--line); border-radius:999px; font-size:12px; color:var(--mute); }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--mute); flex:none; }
+  .dot.ok { background:var(--ok); } .dot.bad { background:var(--bad); } .dot.warn { background:var(--warn); }
+  .header-actions { display:flex; align-items:center; gap:8px; margin-left:auto; flex-wrap:wrap; }
+  input[type=search] { padding:5px 10px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); min-width:220px; font:inherit; font-size:13px; }
+  main { max-width:1280px; margin:0 auto; padding:16px 20px 60px; }
+  .banner { padding:10px 14px; border-radius:8px; border:1px solid var(--line); background:var(--card); margin-bottom:12px; color:var(--mute); }
+  .banner.bad { border-color:var(--bad); color:var(--bad); background:var(--bad-bg); }
+  h2 { font-size:14px; margin:20px 0 8px; display:flex; gap:8px; align-items:center; }
+  h2 .n { background:var(--line); border-radius:999px; padding:0 8px; font-size:12px; color:var(--mute); font-weight:normal; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(390px,1fr)); gap:12px; align-items:start; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .card.new { outline:2px solid var(--accent); }
+  @media (min-width: 860px) { .card.has-cmp { grid-column:1 / -1; } }
+  .row { display:flex; justify-content:space-between; gap:8px; align-items:baseline; }
+  .oid-wrap { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  .oid { font-weight:600; }
+  .status-tag { font-size:11px; padding:1px 6px; border-radius:4px; border:1px solid var(--line); color:var(--mute); background:var(--bg); }
+  .mute { color:var(--mute); } .small { font-size:12px; }
+  .total { font-weight:600; white-space:nowrap; }
+  .disc { color:var(--ok); font-size:12px; }
+  .item { display:flex; gap:10px; margin-top:10px; padding-top:10px; border-top:1px dashed var(--line); }
+  .item img { width:56px; height:56px; border-radius:6px; object-fit:cover; background:var(--line); flex:none; }
+  .item .t { font-size:13px; word-break:break-word; }
+  .props { margin:2px 0 0; padding:0; list-style:none; font-size:12px; color:var(--mute); }
+  .props b { color:var(--ink); font-weight:600; }
+  .addr { margin-top:8px; font-size:13px; white-space:pre-line; }
+  .btns { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+  button { font:inherit; font-size:12px; padding:4px 10px; border:1px solid var(--line); background:var(--bg); color:var(--ink); border-radius:6px; cursor:pointer; }
+  button:hover:not(:disabled) { border-color:var(--accent); }
+  button.primary { border-color:var(--accent); color:var(--accent); font-weight:500; }
+  button:disabled { opacity:.55; cursor:not-allowed; }
+  button.loading { cursor:wait; }
+  .cmpbox { margin-top:12px; padding-top:12px; border-top:1px solid var(--line); }
+  .cmp-head { font-weight:600; margin-bottom:6px; }
+  .cmp-head.ok { color:var(--ok); } .cmp-head.warn { color:var(--warn); } .cmp-head.bad { color:var(--bad); }
+  .cmp-stats { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-bottom:6px; }
+  .stat-chip { display:inline-flex; align-items:center; gap:4px; padding:1px 8px; border-radius:999px; font-size:12px; font-weight:500; border:1px solid transparent; }
+  .stat-chip.ok { color:var(--ok); background:var(--ok-bg); border-color:var(--ok-bd); }
+  .stat-chip.mis { color:var(--bad); background:var(--bad-bg); border-color:var(--bad-bd); }
+  .stat-chip.na { color:var(--na); background:var(--na-bg); border-color:var(--na-bd); }
+  .cmp-warn { margin-top:4px; padding:5px 8px; border-radius:6px; background:var(--warn-bg); border:1px solid var(--warn-bd); color:var(--warn); font-size:12px; }
+  .cmp-wrap { overflow-x:auto; margin:8px 0 6px; }
+  table.cmp { width:100%; min-width:560px; border-collapse:collapse; font-size:12px; table-layout:fixed; }
+  table.cmp th, table.cmp td { border-bottom:1px solid var(--line); padding:6px 8px; text-align:left; vertical-align:top; word-break:break-word; }
+  table.cmp th { background:var(--bg); color:var(--mute); font-weight:600; white-space:nowrap; }
+  table.cmp th.c-field { width:17%; }
+  table.cmp th.c-etsy { width:25%; }
+  table.cmp th.c-dxm { width:25%; }
+  table.cmp th.c-state { width:12%; min-width:86px; }
+  table.cmp th.c-note { width:21%; }
+  table.cmp tr.ok td:first-child { border-left:3px solid var(--ok); }
+  table.cmp tr.mis td { background:var(--bad-bg); }
+  table.cmp tr.mis td:first-child { border-left:3px solid var(--bad); }
+  table.cmp tr.na td { background:var(--na-bg); color:var(--mute); }
+  table.cmp tr.na td:first-child { border-left:3px solid var(--na-bd); }
+  .st { display:inline-block; padding:1px 6px; border-radius:4px; font-size:11px; font-weight:600; white-space:nowrap; border:1px solid transparent; }
+  .st.ok { color:var(--ok); background:var(--ok-bg); border-color:var(--ok-bd); }
+  .st.mis { color:var(--bad); background:var(--bad-bg); border-color:var(--bad-bd); }
+  .st.na { color:var(--na); background:var(--na-bg); border-color:var(--na-bd); }
+  .cmp-note { color:var(--mute); line-height:1.45; }
+  table.cmp tr.mis .cmp-note { color:var(--bad); }
+  .empty-val { color:var(--mute); font-style:italic; }
+</style>
+</head>
+<body>
+<header>
+  <h1>订单工作台</h1>
+  <span class="pill"><span class="dot" id="d-sse"></span><span id="t-sse">实时流 未连接</span></span>
+  <span class="pill"><span class="dot" id="d-ads"></span><span id="t-ads">AdsPower …</span></span>
+  <span class="pill"><span class="dot" id="d-dxm"></span><span id="t-dxm">店小秘 …</span></span>
+  <span class="pill" id="t-upd">尚未更新</span>
+  <div class="header-actions">
+    <button type="button" class="primary" id="btn-first" disabled title="等待订单加载">核对第一单</button>
+    <input type="search" id="q" placeholder="搜索订单号 / 买家 / SKU / 商品 / 定制">
+  </div>
+</header>
+<main>
+  <div class="banner" id="banner">正在连接…</div>
+  <div id="groups"></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+
+let snapshot = null;
+let lastOrdersSig = '';
+let lastFetchedAt = 0;
+let pollSec = 5;
+let compareSeq = 0;
+
+const fresh = new Set();
+// orderId -> { status: 'loading' | 'done' | 'error', seq, data?, message?, at?, collapsed: boolean }
+const compareState = new Map();
+// orderId -> { sig, cardEl, cmpBox, cmpBtn, toggleBtn }
+const cardCache = new Map();
+
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k === 'disabled' || k === 'hidden') e[k] = Boolean(v);
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? '' : String(v));
+  }
+  for (const kid of kids.flat()) {
+    if (kid != null && kid !== false) e.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+  return e;
+}
+
+const setPill = (id, cls, text) => {
+  $('d-' + id).className = 'dot ' + cls;
+  $('t-' + id).textContent = text;
+};
+
+function fmtTime(iso) {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleTimeString();
+}
+
+function cityStateZip(a) {
+  const tail = [a.state, a.zip].filter(Boolean).join(' ');
+  return [a.city, tail].filter(Boolean).join(', ');
+}
+
+function addressText(a) {
+  if (!a) return '';
+  return [a.name, a.line1, a.line2, cityStateZip(a), a.country].filter(Boolean).join('\n');
+}
+
+async function copy(text, btn) {
+  const orig = btn.textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    btn.textContent = '已复制';
+  } catch {
+    btn.textContent = '复制失败';
+  }
+  setTimeout(() => { if (btn.isConnected) btn.textContent = orig; }, 1200);
+}
+
+function getVisibleOrders() {
+  if (!snapshot || !Array.isArray(snapshot.orders)) return [];
+  const q = $('q').value.trim().toLowerCase();
+  if (!q) return snapshot.orders;
+  return snapshot.orders.filter(o => {
+    const hay = JSON.stringify([
+      o.orderId, o.group, o.status, o.buyer?.name, o.buyer?.email, o.address?.name,
+      (o.items || []).map(i => [i.title, i.sku, i.personalization, i.props])
+    ]).toLowerCase();
+    return hay.includes(q);
+  });
+}
+
+function syncFirstButton() {
+  const btn = $('btn-first');
+  const orders = snapshot?.orders || [];
+  if (!orders.length) {
+    btn.disabled = true;
+    btn.classList.remove('loading');
+    btn.textContent = '核对第一单';
+    btn.title = '已打开的 Etsy 订单页中没有可核对的订单';
+    return;
+  }
+  const visible = getVisibleOrders();
+  const target = visible[0] || orders[0];
+  const st = compareState.get(target.orderId);
+  const loading = st?.status === 'loading';
+  btn.disabled = loading;
+  btn.classList.toggle('loading', loading);
+  btn.textContent = loading ? '核对第一单中…' : '核对第一单';
+  btn.title = `在店小秘中只读核对 #${target.orderId}`;
+}
+
+function renderCellVal(val, isMissingField) {
+  const s = val == null ? '' : String(val);
+  if (isMissingField && !s.trim()) return el('span', { class: 'empty-val' }, '（页面无此字段）');
+  if (!s.trim()) return el('span', { class: 'empty-val' }, '（空）');
+  return s;
+}
+
+function renderCompare(d) {
+  if (!d.dxm || !d.dxm.found) {
+    return el('div', {},
+      el('div', { class: 'cmp-head bad' }, `❌ 店小秘里没找到订单 ${d.orderId}`),
+      el('div', { class: 'small mute' }, `已查 120 天内订单 · 查询时间 ${fmtTime(d.dxm?.searchedAt)} · 对比只读，不会改动 Etsy 或店小秘。`));
+  }
+  const p = d.dxm.packages[0] || {};
+  const rows = d.compare?.rows || [];
+  const okCount = rows.filter(r => r.match === true).length;
+  const misCount = rows.filter(r => r.match === false).length;
+  const naCount = rows.filter(r => r.match === null).length;
+  const allMatch = misCount === 0;
+
+  const headText = allMatch
+    ? (naCount
+      ? `✅ 店小秘找到此订单，可核对字段全部一致（另有 ${naCount} 项 Etsy 页面无此字段，无法核对）`
+      : `✅ 店小秘找到此订单，全部 ${okCount} 项字段一致`)
+    : `❌ 店小秘找到此订单，有 ${misCount} 项不一致` + (naCount ? `（另有 ${naCount} 项无法核对）` : '');
+
+  const head = el('div', { class: 'cmp-head ' + (allMatch ? 'ok' : 'bad') }, headText);
+  const stats = el('div', { class: 'cmp-stats' },
+    el('span', { class: 'stat-chip ok' }, `✅ 一致 ${okCount}`),
+    el('span', { class: 'stat-chip mis' }, `❌ 不一致 ${misCount}`),
+    el('span', { class: 'stat-chip na' }, `— 无法核对 ${naCount}`),
+    el('span', { class: 'small mute' }, `查询时间 ${fmtTime(d.dxm.searchedAt)}`));
+
+  const info = el('div', { class: 'small mute' },
+    `店小秘：状态 ${p.orderStateCn || p.orderState || '-'}（平台状态 ${p.orderStatePlatform || '-'}）· 包裹号 ${p.packageNumber || '-'} · 物流 ${p.agentProviderName || '-'}` +
+    (p.trackingNumber ? ` · 运单号 ${p.trackingNumber}` : '') +
+    (d.dxm.packageCount > 1 ? ` · 共 ${d.dxm.packageCount} 个包裹` : ''));
+
+  const err = p.errorMsg ? el('div', { class: 'cmp-warn' }, '店小秘提示：' + p.errorMsg) : null;
+
+  const table = el('div', { class: 'cmp-wrap' },
+    el('table', { class: 'cmp' },
+      el('thead', {}, el('tr', {},
+        el('th', { class: 'c-field' }, '字段'),
+        el('th', { class: 'c-etsy' }, 'Etsy（ADS 页面）'),
+        el('th', { class: 'c-dxm' }, '店小秘'),
+        el('th', { class: 'c-state' }, '对比结果'),
+        el('th', { class: 'c-note' }, '说明'))),
+      el('tbody', {}, rows.map(r => {
+        const cls = r.match === true ? 'ok' : r.match === false ? 'mis' : 'na';
+        const stateKey = r.match === true ? 'match' : r.match === false ? 'mismatch' : 'unchecked';
+        const stateText = r.match === true ? '✅ 一致' : r.match === false ? '❌ 不一致' : '— 无法核对';
+        const noteText = r.note ? String(r.note).trim() : '';
+        return el('tr', { class: cls, 'data-state': stateKey, title: noteText || null },
+          el('td', {}, r.field || ''),
+          el('td', {}, renderCellVal(r.etsy, r.match === null)),
+          el('td', {}, renderCellVal(r.dxm, false)),
+          el('td', {}, el('span', { class: 'st ' + cls }, stateText)),
+          el('td', {}, noteText ? el('span', { class: 'cmp-note' }, noteText) : el('span', { class: 'empty-val' }, '—')));
+      }))));
+
+  const foot = el('div', { class: 'small mute' },
+    '三态说明：✅ 一致 · ❌ 不一致 · — 无法核对（Etsy 订单卡无此字段，不计入不一致）。对比只读，不会改动 Etsy 或店小秘。');
+
+  return el('div', {}, head, stats, info, err, table, foot);
+}
+
+function applyCompareToCard(entry, orderId) {
+  if (!entry) return;
+  const st = compareState.get(orderId);
+  const { cardEl, cmpBox, cmpBtn, toggleBtn } = entry;
+  if (!st) {
+    cmpBtn.disabled = false;
+    cmpBtn.classList.remove('loading');
+    cmpBtn.textContent = '在店小秘查找并核对';
+    toggleBtn.hidden = true;
+    cmpBox.hidden = true;
+    cmpBox.replaceChildren();
+    cardEl.classList.remove('has-cmp');
+    return;
+  }
+
+  const loading = st.status === 'loading';
+  cmpBtn.disabled = loading;
+  cmpBtn.classList.toggle('loading', loading);
+  cmpBtn.textContent = loading ? '查询中…' : '在店小秘查找并核对';
+
+  toggleBtn.hidden = loading;
+  if (!loading) toggleBtn.textContent = st.collapsed ? '展开对比结果' : '收起对比';
+
+  if (st.collapsed && !loading) {
+    cmpBox.hidden = true;
+    cardEl.classList.remove('has-cmp');
+    return;
+  }
+
+  cmpBox.hidden = false;
+  cardEl.classList.add('has-cmp');
+  if (loading) {
+    cmpBox.replaceChildren(el('div', { class: 'small mute' }, `正在店小秘里按订单号 ${orderId} 查找并核对（只读）…`));
+  } else if (st.status === 'done') {
+    cmpBox.replaceChildren(renderCompare(st.data));
+  } else if (st.status === 'error') {
+    cmpBox.replaceChildren(
+      el('div', { class: 'cmp-head bad' }, '❌ 查询失败：' + st.message),
+      el('div', { class: 'small mute' }, `失败时间 ${fmtTime(st.at)} · 可稍后重试；对比全程只读。`));
+  }
+}
+
+// 在店小秘查找这一单并逐字段对比（只读；SSE 刷新不会中断进行中的请求，也不会丢失已有结果）
+async function runCompare(orderId) {
+  const prev = compareState.get(orderId);
+  if (prev?.status === 'loading') {
+    if (prev.collapsed) {
+      prev.collapsed = false;
+      applyCompareToCard(cardCache.get(orderId), orderId);
+    }
+    return;
+  }
+  const seq = ++compareSeq;
+  compareState.set(orderId, { status: 'loading', seq, collapsed: false });
+  applyCompareToCard(cardCache.get(orderId), orderId);
+  syncFirstButton();
+  try {
+    const r = await fetch('/api/compare?orderId=' + encodeURIComponent(orderId));
+    let d;
+    try { d = await r.json(); } catch { d = {}; }
+    if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    if (compareState.get(orderId)?.seq !== seq) return;
+    compareState.set(orderId, { status: 'done', seq, data: d, collapsed: false });
+  } catch (e) {
+    if (compareState.get(orderId)?.seq !== seq) return;
+    compareState.set(orderId, { status: 'error', seq, message: e.message || String(e), at: new Date().toISOString(), collapsed: false });
+  }
+  applyCompareToCard(cardCache.get(orderId), orderId);
+  syncFirstButton();
+}
+
+function toggleCompare(orderId) {
+  const st = compareState.get(orderId);
+  if (!st || st.status === 'loading') return;
+  st.collapsed = !st.collapsed;
+  applyCompareToCard(cardCache.get(orderId), orderId);
+}
+
+function compareFirst() {
+  const orders = snapshot?.orders || [];
+  if (!orders.length) return;
+  let visible = getVisibleOrders();
+  if (!visible.length) {
+    $('q').value = '';
+    render();
+    visible = getVisibleOrders();
+  }
+  const first = visible[0] || orders[0];
+  if (!first) return;
+  const entry = cardCache.get(first.orderId);
+  if (entry?.cardEl?.isConnected) {
+    entry.cardEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+  runCompare(first.orderId);
+}
+
+function buildCardEntry(o) {
+  const cmpBox = el('div', { class: 'cmpbox', hidden: true });
+  const cmpBtn = el('button', { type: 'button', class: 'primary', onclick: () => runCompare(o.orderId) }, '在店小秘查找并核对');
+  const toggleBtn = el('button', { type: 'button', hidden: true, onclick: () => toggleCompare(o.orderId) }, '收起对比');
+  const shippingText = [o.shipping?.method, o.shipping?.cost].filter(Boolean).join(' ');
+
+  const cardEl = el('div', { class: 'card', 'data-order-id': o.orderId },
+    el('div', { class: 'row' },
+      el('span', { class: 'oid-wrap' },
+        el('span', { class: 'oid' }, '#' + o.orderId),
+        o.status ? el('span', { class: 'status-tag' }, o.status) : null),
+      el('span', { class: 'total' }, o.total || '')),
+    el('div', { class: 'row small mute' },
+      el('span', {}, o.buyer?.name || ''),
+      el('span', {}, o.orderedText || o.orderedShort || '')),
+    ...(o.discounts || []).map(d => el('div', { class: 'disc' }, d.kind ? `${d.text}（${d.kind}）` : (d.text || ''))),
+    shippingText ? el('div', { class: 'small mute' }, shippingText) : null,
+    ...(o.items || []).map(i => el('div', { class: 'item' },
+      i.image ? el('img', { src: i.image, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) : el('div'),
+      el('div', {},
+        el('div', { class: 't' }, i.title || ''),
+        el('ul', { class: 'props' }, (i.props || []).map(p => el('li', {}, p.label + '：', el('b', {}, p.value))))))),
+    o.address ? el('div', { class: 'addr' }, addressText(o.address)) : null,
+    el('div', { class: 'btns' },
+      el('button', { type: 'button', disabled: !o.address, onclick: (e) => copy(addressText(o.address), e.target) }, '复制地址'),
+      el('button', { type: 'button', onclick: (e) => copy(JSON.stringify(o, null, 2), e.target) }, '复制 JSON'),
+      cmpBtn,
+      toggleBtn),
+    cmpBox);
+
+  const entry = { sig: JSON.stringify(o), cardEl, cmpBox, cmpBtn, toggleBtn };
+  applyCompareToCard(entry, o.orderId);
+  return entry;
+}
+
+function getOrUpdateCard(o) {
+  const sig = JSON.stringify(o);
+  let entry = cardCache.get(o.orderId);
+  if (!entry || entry.sig !== sig) {
+    entry = buildCardEntry(o);
+    cardCache.set(o.orderId, entry);
+  } else {
+    applyCompareToCard(entry, o.orderId);
+  }
+  entry.cardEl.classList.toggle('new', fresh.has(o.orderId));
+  return entry.cardEl;
+}
+
+function render() {
+  const host = $('groups');
+  if (!snapshot) return;
+  const visible = getVisibleOrders();
+  const groups = new Map();
+  for (const o of visible) {
+    const k = o.group || '其他';
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(o);
+  }
+  const frag = document.createDocumentFragment();
+  for (const [name, list] of groups) {
+    frag.append(
+      el('h2', {}, name, el('span', { class: 'n' }, list.length)),
+      el('div', { class: 'grid' }, list.map(getOrUpdateCard)));
+  }
+  if (!groups.size) {
+    frag.append(el('div', { class: 'banner' }, snapshot.orders.length ? '没有匹配的订单' : '已打开的 Etsy 订单页中没有订单'));
+  }
+  host.replaceChildren(frag);
+  syncFirstButton();
+}
+
+function apply(snap, added = []) {
+  if (!snap || !Array.isArray(snap.orders)) return;
+  const ts = snap.fetchedAt ? new Date(snap.fetchedAt).getTime() : 0;
+  if (ts && lastFetchedAt && ts < lastFetchedAt) return;
+  if (ts) lastFetchedAt = ts;
+
+  const sig = JSON.stringify(snap.orders);
+  const same = sig === lastOrdersSig && !added.length && snapshot !== null;
+  lastOrdersSig = sig;
+  snapshot = snap;
+
+  // 即使订单未变，也要更新状态栏和提示条（确保之前 AdsPower 短暂异常时能立刻恢复正常显示）
+  setPill('ads', 'ok', `AdsPower 环境 ${snap.envId} · ${snap.orders.length} 单`);
+  $('t-upd').textContent = '更新于 ' + fmtTime(snap.fetchedAt);
+  const b = $('banner');
+  b.className = 'banner';
+  const pages = snap.pages || [{ ...snap.page, orderCount: snap.orders.length }];
+  const counts = pages.map((p, i) => `标签页 ${i + 1} 实读 ${p.orderCount} 单（Etsy 报告 ${p.reportedCount ?? '未知'}，读取 ${p.fetchedPages ?? 0} 个分页）`).join(' / ');
+  b.textContent = [`来源：${pages.length} 张 Etsy 订单页（只读）`, counts, `去重后 ${snap.orders.length} 单`, ...(snap.warnings || [])].join(' · ');
+  if (snap.complete === false) b.className = 'banner bad';
+
+  if (same) {
+    syncFirstButton();
+    return;
+  }
+  for (const id of added) fresh.add(id);
+  render();
+}
+
+function problem(p) {
+  setPill('ads', 'bad', 'AdsPower 读取失败');
+  const b = $('banner');
+  b.className = 'banner bad';
+  b.textContent = p?.message || '读取 Etsy 订单失败';
+}
+
+async function loadInitial() {
+  try {
+    const r = await fetch('/api/etsy/orders');
+    const d = await r.json();
+    if (r.ok && d && Array.isArray(d.orders)) apply(d, []);
+    else if (!snapshot && d?.error) problem({ message: d.error });
+  } catch { /* SSE 会继续重试 */ }
+}
+
+function connect() {
+  const es = new EventSource('/api/events');
+  es.onopen = () => setPill('sse', 'ok', `实时流 已连接（${pollSec} 秒）`);
+  es.onerror = () => setPill('sse', 'bad', '实时流 断开，重连中…');
+  es.addEventListener('hello', (e) => {
+    try {
+      const d = JSON.parse(e.data);
+      if (d?.pollMs) {
+        pollSec = Math.max(1, Math.round(d.pollMs / 1000));
+        setPill('sse', 'ok', `实时流 已连接（${pollSec} 秒）`);
+      }
+    } catch {}
+  });
+  es.addEventListener('orders', (e) => {
+    try {
+      const d = JSON.parse(e.data);
+      apply(d.snapshot, d.added || []);
+    } catch {}
+  });
+  es.addEventListener('problem', (e) => {
+    try { problem(JSON.parse(e.data)); } catch {}
+  });
+}
+
+async function dxm() {
+  try {
+    const s = await (await fetch('/api/dxm/status')).json();
+    if (!s.edgeRunning) setPill('dxm', 'bad', '店小秘 · Edge 未开');
+    else if (s.loggedIn === false) setPill('dxm', 'warn', '店小秘 · Edge 已开，未登录');
+    else if (s.dxmTab) setPill('dxm', 'ok', '店小秘 · 已连接');
+    else setPill('dxm', 'warn', '店小秘 · Edge 已开，无店小秘页');
+  } catch {
+    setPill('dxm', 'bad', '店小秘 · 状态未知');
+  }
+}
+
+$('q').addEventListener('input', render);
+$('btn-first').addEventListener('click', compareFirst);
+loadInitial();
+connect();
+dxm();
+setInterval(dxm, 15000);
+</script>
+</body>
+</html>

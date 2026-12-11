@@ -1,0 +1,16 @@
+{
+  "port": 8787,
+  "pollMs": 5000,
+  "ads": {
+    "apiBase": "http://127.0.0.1:50325",
+    "apiKey": "",
+    "defaultEnvId": ""
+  },
+  "etsy": { "ordersUrlMatch": "/your/orders/sold" },
+  "dxm": {
+    "cdpPort": 9222,
+    "edgePath": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "profileDir": "C:\\Users\\<你>\\AppData\\Local\\dxm-edge-profile",
+    "startUrl": "https://www.dianxiaomi.com/web/order/paid"
+  }
+}

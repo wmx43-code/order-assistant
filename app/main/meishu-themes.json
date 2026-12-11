@@ -1,0 +1,572 @@
+{
+  "version": 1,
+  "title": "Kitchen Utensils Set 厨房小工具套装",
+  "themes": [
+    {
+      "id": "housewarming",
+      "nameEn": "Housewarming",
+      "nameZh": "乔迁新居",
+      "label": "Housewarming 乔迁新居",
+      "scenarios": [
+        {
+          "id": "housewarming",
+          "nameEn": "Housewarming",
+          "nameZh": "乔迁新居",
+          "label": "Housewarming 乔迁新居",
+          "keywords": [
+            "New Home",
+            "New Kitchen",
+            "Home Sweet Home",
+            "Hostess",
+            "New Houseowner"
+          ],
+          "elements": [
+            "房屋剪影",
+            "爱心",
+            "餐具"
+          ]
+        }
+      ],
+      "popularTags": [
+        "housewarming gift",
+        "new home gift",
+        "kitchen essentials",
+        "personalized kitchen tools",
+        "custom kitchen utensils",
+        "kitchen utensil set",
+        "engraved kitchen set"
+      ],
+      "normalTags": [
+        "kitchen utensils",
+        "cooking tools",
+        "kitchen accessories",
+        "wooden handle utensils",
+        "rustic kitchen",
+        "farmhouse kitchen",
+        "cooking essentials"
+      ]
+    },
+    {
+      "id": "wedding",
+      "nameEn": "Wedding",
+      "nameZh": "婚礼/新婚",
+      "label": "Wedding 婚礼/新婚",
+      "scenarios": [
+        {
+          "id": "bridal-shower",
+          "nameEn": "Bridal Shower",
+          "nameZh": "新娘送礼会",
+          "label": "Bridal Shower 新娘送礼会",
+          "keywords": [
+            "Newlyweds",
+            "Gift for newcouple",
+            "Bride Tribe",
+            "Kitchen Queen",
+            "Future Mrs.",
+            "Bride-to-Be"
+          ],
+          "elements": [
+            "结婚日期",
+            "新郎/新娘名",
+            "蝴蝶结",
+            "香槟杯",
+            "花束",
+            "爱心",
+            "Mrs.字母"
+          ]
+        },
+        {
+          "id": "wedding-new-home",
+          "nameEn": "Wedding & New Home",
+          "nameZh": "新婚登记/新居",
+          "label": "Wedding & New Home 新婚登记/新居",
+          "keywords": [
+            "Mr. & Mrs.",
+            "New Home",
+            "Just Married",
+            "Our First Kitchen"
+          ],
+          "elements": [
+            "婚戒",
+            "爱心",
+            "房屋剪影",
+            "双姓缩写"
+          ]
+        }
+      ],
+      "popularTags": [
+        "wedding gift",
+        "personalized wedding gift",
+        "newlywed gift",
+        "couple gift",
+        "mr and mrs gift",
+        "engraved kitchen set",
+        "custom kitchen tools"
+      ],
+      "normalTags": [
+        "kitchen utensils set",
+        "cooking utensils",
+        "rustic kitchen",
+        "farmhouse kitchen",
+        "wooden kitchen tools",
+        "home cooking",
+        "kitchen accessories"
+      ]
+    },
+    {
+      "id": "birthday",
+      "nameEn": "Birthday",
+      "nameZh": "生日",
+      "label": "Birthday 生日",
+      "scenarios": [
+        {
+          "id": "foodie-birthday",
+          "nameEn": "Foodie Birthday",
+          "nameZh": "美食爱好者生日",
+          "label": "Foodie Birthday 美食爱好者生日",
+          "keywords": [
+            "Kitchen Queen",
+            "Chef Life",
+            "Birthday Babe",
+            "Foodie at Heart"
+          ],
+          "elements": [
+            "皇冠",
+            "星星",
+            "厨具剪影",
+            "生日蛋糕",
+            "气球"
+          ]
+        },
+        {
+          "id": "milestone-birthday",
+          "nameEn": "Milestone Birthday",
+          "nameZh": "里程碑生日",
+          "label": "Milestone Birthday 里程碑生日",
+          "keywords": [
+            "30 Flirty & Thriving",
+            "Twenty Fine",
+            "Chef at 40"
+          ],
+          "elements": [
+            "数字",
+            "气球",
+            "星星",
+            "Birthday Queen"
+          ]
+        }
+      ],
+      "popularTags": [
+        "foodie gift",
+        "birthday gift",
+        "chef gift",
+        "cooking lover gift",
+        "personalized kitchen gift",
+        "kitchen gadgets",
+        "custom kitchen utensils"
+      ],
+      "normalTags": [
+        "baking tools",
+        "kitchen utensils",
+        "cooking accessories",
+        "kitchen essentials",
+        "wooden handle utensils",
+        "cooking tools"
+      ]
+    },
+    {
+      "id": "general-gift",
+      "nameEn": "General Gift",
+      "nameZh": "通用礼品",
+      "label": "General Gift 通用礼品",
+      "scenarios": [
+        {
+          "id": "general-gift",
+          "nameEn": "General Gift",
+          "nameZh": "通用礼品",
+          "label": "General Gift 通用礼品",
+          "keywords": [
+            "Gift for Foodie",
+            "Custom Kitchen Gift",
+            "Personalized Tools"
+          ],
+          "elements": [
+            "厨具剪影",
+            "刻字模板",
+            "简约线条",
+            "餐具图案"
+          ]
+        }
+      ],
+      "popularTags": [
+        "personalized kitchen tools",
+        "custom kitchen utensils",
+        "engraved kitchen set",
+        "kitchen utensil set",
+        "wooden handle utensils",
+        "custom engraved utensils",
+        "personalized cooking tools"
+      ],
+      "normalTags": [
+        "engraved cooking utensils",
+        "kitchen essentials",
+        "cooking utensil set",
+        "kitchen gadgets set",
+        "baking tools set",
+        "home kitchen essentials",
+        "custom kitchen accessories"
+      ]
+    },
+    {
+      "id": "holiday-gifts",
+      "nameEn": "Holiday Gifts",
+      "nameZh": "节日送礼",
+      "label": "Holiday Gifts 节日送礼",
+      "scenarios": [
+        {
+          "id": "mothers-day",
+          "nameEn": "Mother's Day",
+          "nameZh": "母亲节（五月第二个周日）",
+          "label": "Mother's Day 母亲节（五月第二个周日）",
+          "holiday": {
+            "type": "nthWeekday",
+            "month": 5,
+            "weekday": 0,
+            "nth": 2,
+            "note": "五月第二个周日"
+          },
+          "keywords": [
+            "Gift for Mom",
+            "Best Mom Ever",
+            "Mom's Kitchen",
+            "World's Best Chef"
+          ],
+          "elements": [
+            "爱心",
+            "康乃馨",
+            "Mom字母",
+            "厨具"
+          ]
+        },
+        {
+          "id": "fathers-day",
+          "nameEn": "Father's Day",
+          "nameZh": "父亲节（6月第三个周日）",
+          "label": "Father's Day 父亲节（6月第三个周日）",
+          "holiday": {
+            "type": "nthWeekday",
+            "month": 6,
+            "weekday": 0,
+            "nth": 3,
+            "note": "6月第三个周日"
+          },
+          "keywords": [
+            "BBQ",
+            "Grill Master",
+            "World's Best Dad",
+            "Grill King",
+            "Chef Dad"
+          ],
+          "elements": [
+            "工具剪影",
+            "烧烤元素",
+            "金属质感"
+          ]
+        },
+        {
+          "id": "independence-day",
+          "nameEn": "Independence Day",
+          "nameZh": "美国独立日 7.4",
+          "label": "Independence Day 美国独立日 7.4",
+          "holiday": {
+            "type": "fixed",
+            "month": 7,
+            "day": 4,
+            "note": "7.4"
+          },
+          "keywords": [
+            "BBQ",
+            "Grill",
+            "Backyard",
+            "Fourth of July",
+            "Outdoor BBQ",
+            "Picnic",
+            "Patriotic Grill Set",
+            "Summer Cookout"
+          ],
+          "elements": [
+            "户外露营烧烤",
+            "美国国旗元素",
+            "星星条纹",
+            "烧烤工具",
+            "野餐垫",
+            "火焰",
+            "星星"
+          ]
+        },
+        {
+          "id": "international-chefs-day",
+          "nameEn": "International Chefs Day",
+          "nameZh": "国际厨师日 11.20",
+          "label": "International Chefs Day 国际厨师日 11.20",
+          "holiday": {
+            "type": "fixed",
+            "month": 11,
+            "day": 20,
+            "note": "11.20"
+          },
+          "keywords": [
+            "Gift for Chef",
+            "Best Chef Ever",
+            "Chef Appreciation",
+            "Professional Kitchen Tools"
+          ],
+          "elements": [
+            "厨师帽",
+            "厨师服",
+            "厨具徽章",
+            "五星好评",
+            "刀具剪影"
+          ]
+        },
+        {
+          "id": "thanksgiving",
+          "nameEn": "Thanksgiving",
+          "nameZh": "感恩节（11月第四个周四）",
+          "label": "Thanksgiving 感恩节（11月第四个周四）",
+          "holiday": {
+            "type": "nthWeekday",
+            "month": 11,
+            "weekday": 4,
+            "nth": 4,
+            "note": "11月第四个周四"
+          },
+          "keywords": [
+            "Thankful Chef",
+            "Family Feast",
+            "Grateful Kitchen"
+          ],
+          "elements": [
+            "枫叶",
+            "南瓜",
+            "火鸡",
+            "餐具"
+          ]
+        },
+        {
+          "id": "christmas",
+          "nameEn": "Christmas",
+          "nameZh": "圣诞节 12.25",
+          "label": "Christmas 圣诞节 12.25",
+          "holiday": {
+            "type": "fixed",
+            "month": 12,
+            "day": 25,
+            "note": "12.25"
+          },
+          "keywords": [
+            "Holiday Baking",
+            "Secret Santa",
+            "Cook & Jingle"
+          ],
+          "elements": [
+            "雪花",
+            "圣诞树",
+            "铃铛",
+            "姜饼人"
+          ]
+        }
+      ],
+      "popularTags": [
+        "christmas gift",
+        "fathers day gift",
+        "thanksgiving decor",
+        "bbq tools",
+        "holiday kitchen gift",
+        "grilling accessories"
+      ],
+      "normalTags": [
+        "kitchen gadgets",
+        "grilling tools",
+        "baking essentials",
+        "cooking utensils",
+        "kitchen accessories",
+        "rustic kitchen decor"
+      ]
+    },
+    {
+      "id": "graduation-career",
+      "nameEn": "Graduation & Career",
+      "nameZh": "毕业/职业",
+      "label": "Graduation & Career 毕业/职业",
+      "scenarios": [
+        {
+          "id": "culinary-graduation",
+          "nameEn": "Culinary Graduation",
+          "nameZh": "烹饪专业毕业",
+          "label": "Culinary Graduation 烹饪专业毕业",
+          "keywords": [
+            "Class of 2026",
+            "Future Chef",
+            "Culinary Grad"
+          ],
+          "elements": [
+            "厨师帽",
+            "学位帽",
+            "厨具",
+            "星星"
+          ]
+        },
+        {
+          "id": "new-chef",
+          "nameEn": "New Chef",
+          "nameZh": "新厨入职",
+          "label": "New Chef 新厨入职",
+          "keywords": [
+            "New Chef",
+            "First Kitchen",
+            "Pro Chef Tools"
+          ],
+          "elements": [
+            "厨具",
+            "职业徽章",
+            "New Chef字母"
+          ]
+        },
+        {
+          "id": "retirement",
+          "nameEn": "Retirement",
+          "nameZh": "退休",
+          "label": "Retirement 退休",
+          "keywords": [
+            "Retirement Gift",
+            "Happy Retirement",
+            "Retirement Kitchen Essentials（退休礼物）"
+          ],
+          "elements": [
+            "Retired Chef",
+            "Legendary Cook（退休厨师、传奇厨师、感谢文字）"
+          ]
+        }
+      ],
+      "popularTags": [
+        "chef gift",
+        "culinary graduation gift",
+        "professional chef gift",
+        "cooking tools set",
+        "kitchen essentials"
+      ],
+      "normalTags": [
+        "chef kitchen tools",
+        "cooking utensils",
+        "restaurant kitchen",
+        "kitchen accessories",
+        "culinary tools"
+      ]
+    },
+    {
+      "id": "style",
+      "nameEn": "Style",
+      "nameZh": "风格",
+      "label": "Style 风格",
+      "scenarios": [
+        {
+          "id": "farmhouse-style",
+          "nameEn": "Farmhouse Style",
+          "nameZh": "田园风",
+          "label": "Farmhouse Style 田园风",
+          "keywords": [
+            "Farmhouse Kitchen",
+            "Rustic Cooking",
+            "Country Style",
+            "Vintage Kitchen",
+            "Rural Home"
+          ],
+          "elements": [
+            "木纹",
+            "复古做旧",
+            "麻绳",
+            "小碎花",
+            "农场元素",
+            "复古标签"
+          ]
+        },
+        {
+          "id": "eco-friendly",
+          "nameEn": "Eco-Friendly",
+          "nameZh": "环保",
+          "label": "Eco-Friendly 环保",
+          "keywords": [
+            "Wooden handle",
+            "Eco-Friendly",
+            "Plastic-Free",
+            "Natural Material",
+            "Health",
+            "Nontoxic",
+            "Food Grade Stainless Steel"
+          ],
+          "elements": [
+            "天然原木",
+            "简约纹理",
+            "环保标识",
+            "无塑料",
+            "可回收"
+          ]
+        },
+        {
+          "id": "coquette-style",
+          "nameEn": "Coquette Style",
+          "nameZh": "甜妹风",
+          "label": "Coquette Style 甜妹风",
+          "keywords": [
+            "Coquette Chef",
+            "Bake & Bloom",
+            "Kitchen Cutie"
+          ],
+          "elements": [
+            "蝴蝶结",
+            "蕾丝",
+            "碎花",
+            "爱心"
+          ]
+        }
+      ],
+      "popularTags": [
+        "farmhouse kitchen",
+        "rustic kitchen decor",
+        "aesthetic kitchen tools",
+        "eco friendly kitchen",
+        "coquette decor"
+      ],
+      "normalTags": [
+        "wooden kitchen tools",
+        "minimalist kitchen",
+        "reusable kitchen utensils",
+        "modern kitchen accessories",
+        "natural wood utensils"
+      ]
+    }
+  ],
+  "commonTags": [
+    "personalized kitchen tools",
+    "custom kitchen utensils",
+    "engraved kitchen set",
+    "kitchen utensil set",
+    "wooden handle utensils",
+    "custom engraved utensils",
+    "personalized cooking tools",
+    "engraved cooking utensils",
+    "kitchen essentials",
+    "cooking utensil set",
+    "kitchen gadgets set",
+    "baking tools set",
+    "home kitchen essentials",
+    "custom kitchen accessories",
+    "engraved kitchen accessories",
+    "personalized kitchen set",
+    "rustic kitchen utensils",
+    "farmhouse kitchen tools",
+    "aesthetic kitchen tools",
+    "reusable kitchen utensils"
+  ]
+}

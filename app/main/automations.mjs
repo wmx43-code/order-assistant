@@ -1,0 +1,122 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+export const manageAutomationTool = {
+  name:'manage_automation', description:'管理当前管家的定时任务。修改、启停、删除时先按名称 list 找到 id。',
+  inputSchema:{type:'object',required:['action'],additionalProperties:false,properties:{
+    action:{type:'string',enum:['create','update','delete','list','enable','disable']}, id:{type:'string'},
+    title:{type:'string'}, prompt:{type:'string'}, enabled:{type:'boolean'},
+    schedule:{type:'object',required:['kind'],properties:{kind:{enum:['daily','weekly','interval']},time:{type:'string',description:'本地时间 HH:MM'},days:{type:'array',items:{type:'integer',minimum:1,maximum:7},description:'1 为周一，7 为周日'},everyHours:{type:'number'}}},
+    scope:{type:'object',required:['shops'],properties:{shops:{oneOf:[{const:'all'},{type:'array',items:{type:'string'}}],description:'all 表示本管家的全部店，也可指定本管家店铺的 envId 数组'}}}
+  }}
+};
+
+export function nextRunAt(schedule, after) {
+  const {kind,time,days,everyHours} = schedule || {};
+  if (kind === 'interval') {
+    const ms = everyHours * 3600000;
+    if (typeof everyHours !== 'number' || !Number.isSafeInteger(ms) || ms < 1 || !Number.isFinite(new Date(after + ms).getTime())) throw Error('请输入有效的间隔小时数');
+    return after + ms;
+  }
+  if (!['daily','weekly'].includes(kind) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw Error('请输入有效的本地时间 HH:MM');
+  if (kind === 'weekly' && (!Array.isArray(days) || !days.length || days.some(d=>!Number.isInteger(d) || d<1 || d>7))) throw Error('请选择星期一至星期日');
+  const [hour,minute] = time.split(':').map(Number);
+  const start = new Date(after);
+  for (let offset = 0; offset <= 7; offset++) {
+    const date = new Date(start.getFullYear(),start.getMonth(),start.getDate()+offset,hour,minute);
+    if (+date > after && (kind === 'daily' || days.includes(date.getDay() || 7))) return +date;
+  }
+  throw Error('无法计算下次运行时间');
+}
+
+export function automationStore(dir,{getManager,run,changed = ()=>{},busy = ()=>false,now = Date.now}) {
+  const file = path.join(dir,'automations.json');
+  let rows = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file,'utf8')) : [];
+  const active = new Set();
+  function save(next,managerId) {
+    const tmp = `${file}.${randomUUID()}.tmp`;
+    try { fs.writeFileSync(tmp,JSON.stringify(next),{mode:0o600}); fs.renameSync(tmp,file); }
+    finally { fs.rmSync(tmp,{force:true}); }
+    rows = next;
+    if (managerId) changed(managerId);
+  }
+  function manager(id) {
+    const m = getManager(id);
+    if (m?.role !== 'manager') throw Error('请选择有效的管家');
+    return m;
+  }
+  function shopsFor(managerId,scope) {
+    const owned = manager(managerId).managedShops;
+    if (scope?.shops === 'all') return [...owned];
+    if (!Array.isArray(scope?.shops) || !scope.shops.length || scope.shops.some(id=>!owned.includes(id))) throw Error('自动化范围只能包含当前管家负责的店铺');
+    return [...new Set(scope.shops)];
+  }
+  function find(id,managerId) {
+    const row = rows.find(r=>r.id === id && (managerId === undefined || r.managerId === managerId));
+    if (!row) throw Error('未找到此自动化');
+    return row;
+  }
+  function replace(row) { save(rows.map(r=>r.id === row.id ? row : r),row.managerId); return structuredClone(row); }
+  function manage(managerId,args) {
+    manager(managerId);
+    const {action,id} = args;
+    if (action === 'list') return structuredClone(rows.filter(r=>r.managerId === managerId));
+    const create = action === 'create';
+    const old = create ? {id:randomUUID(),managerId,enabled:true,lastRunAt:null,lastResult:null} : find(id,managerId);
+    if (action === 'delete') { save(rows.filter(r=>r.id !== id),managerId); return {id}; }
+    if (action === 'enable' || action === 'disable') {
+      const enabled = action === 'enable';
+      if (enabled === old.enabled) return structuredClone(old);
+      if (enabled) shopsFor(managerId,old.scope);
+      return replace({...old,enabled,nextRunAt:enabled ? nextRunAt(old.schedule,now()) : null});
+    }
+    if (!create && action !== 'update') throw Error('无效的自动化操作');
+    const row = {...old};
+    for (const k of ['title','prompt','scope','schedule','enabled']) if (Object.hasOwn(args,k)) row[k] = structuredClone(args[k]);
+    for (const k of ['title','prompt']) {
+      if (typeof row[k] !== 'string' || !row[k].trim() || row[k].length > (k === 'title' ? 120 : 64000)) throw Error('请填写有效的任务名称和内容');
+      row[k] = row[k].trim();
+    }
+    if (typeof row.enabled !== 'boolean') throw Error('无效的启用状态');
+    shopsFor(managerId,row.scope);
+    const next = nextRunAt(row.schedule,now());
+    if (create || args.schedule || row.enabled !== old.enabled) row.nextRunAt = row.enabled ? next : null;
+    if (!create) return replace(row);
+    save([...rows,row],managerId); return structuredClone(row);
+  }
+  async function runNow(id) {
+    const row = find(id);
+    if (active.has(id) || busy(row.managerId)) throw Error('该管家已有任务在执行');
+    active.add(id);
+    try {
+      const at = now();
+      replace({...row,lastRunAt:at,lastResult:null,nextRunAt:row.enabled ? nextRunAt(row.schedule,at) : null});
+      let result;
+      try {
+        const shops = shopsFor(row.managerId,row.scope);
+        if (!shops.length) throw Error('该管家尚未分配店铺');
+        result = {ok:true,summary:await run(structuredClone(row),shops)};
+      } catch (e) { result = {ok:false,summary:e.message}; }
+      const current = rows.find(r=>r.id === id);
+      if (current) {
+        const next = current.enabled && current.nextRunAt <= now() ? nextRunAt(current.schedule,now()) : current.nextRunAt;
+        replace({...current,nextRunAt:next,lastResult:result});
+      }
+      return result;
+    } finally { active.delete(id); }
+  }
+  function tick() {
+    return Promise.all(rows.filter(r=>r.enabled && r.nextRunAt <= now() && !active.has(r.id) && !busy(r.managerId)).map(r=>{
+      // Multiple rows can become due in the same tick. Recheck after the previous one starts.
+      if (!busy(r.managerId)) return runNow(r.id);
+    }));
+  }
+  const restored = rows.flatMap(r=>{
+    if (getManager(r.managerId)?.role !== 'manager') return [];
+    return [r.enabled && r.nextRunAt <= now() ? {...r,nextRunAt:nextRunAt(r.schedule,now())} : r];
+  });
+  if (restored.length !== rows.length || restored.some((r,i)=>r !== rows[i])) save(restored);
+  return {manage,runNow,tick,owner:id=>find(id).managerId,
+    removeManager(id) { if (rows.some(r=>r.managerId === id)) save(rows.filter(r=>r.managerId !== id),id); }};
+}

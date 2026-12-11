@@ -1,0 +1,19 @@
+{
+  "name": "order-assistant",
+  "productName": "订单助手",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "main/index.mjs",
+  "scripts": {
+    "build:ui": "npm --prefix renderer-orca run build",
+    "start": "electron . --build-ui",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "devDependencies": {
+    "electron": "45.6.1"
+  },
+  "dependencies": {
+    "sharp": "0.34.5"
+  }
+}

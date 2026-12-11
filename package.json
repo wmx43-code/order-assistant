@@ -1,0 +1,48 @@
+{
+  "name": "order-workbench",
+  "productName": "Order Workbench",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./out/main/index.mjs",
+  "description": "Order Workbench - Multi-shop Etsy & Dianxiaomi desktop assistant",
+  "homepage": "https://github.com/wmx43-code/order-assistant",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wmx43-code/order-assistant.git"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start:server": "node server.mjs",
+    "typecheck": "tsc --noEmit -p app/renderer-orca/tsconfig.json",
+    "build": "npm run typecheck && electron-vite build",
+    "dev": "electron-vite dev",
+    "start": "npm run build && electron .",
+    "build:unpack": "npm run build && electron-builder --config electron-builder.yml --dir",
+    "build:win": "npm run build && electron-builder --config electron-builder.yml --win",
+    "build:mac": "npm run build && electron-builder --config electron-builder.yml --mac",
+    "test": "node --test lib/*.test.mjs app/main/*.test.mjs app/main/agent/*.test.mjs app/shops/*.test.mjs app/shops/test/*.test.mjs app/sku/*.test.mjs app/tools/*.test.mjs app/renderer-orca/*.test.mjs app/renderer-orca/src/*.test.mjs"
+  },
+  "dependencies": {
+    "sharp": "0.34.5"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "~19.2.18",
+    "@types/react-dom": "~19.2.7",
+    "@vitejs/plugin-react": "^6.3.1",
+    "clsx": "^2.1.1",
+    "electron": "45.6.1",
+    "electron-builder": "26.15.3",
+    "electron-vite": "^6.0.0",
+    "lucide-react": "^0.577.0",
+    "react": "~19.2.9",
+    "react-dom": "~19.2.9",
+    "tailwind-merge": "^3.7.3",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}
