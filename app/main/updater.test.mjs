@@ -379,3 +379,40 @@ test('macOS 打包应用使用 zip 替换脚本实现应用内无缝重启更新
     rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('更新安装完成后，新版本启动检查会自动清理当前及更旧版本的安装包，但保留更新版本的缓存包', async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'ow-updater-clean-'));
+  try {
+    const { writeFileSync } = await import('node:fs');
+    const oldExe = path.join(tmpDir, 'Order-Workbench-Setup-1.2.0-x64.exe');
+    const curExe = path.join(tmpDir, 'Order-Workbench-Setup-1.2.3-x64.exe');
+    const partFile = path.join(tmpDir, 'Order-Workbench-Setup-1.2.4-x64.exe.part');
+    const futureExe = path.join(tmpDir, 'Order-Workbench-Setup-1.3.0-x64.exe');
+    writeFileSync(oldExe, 'old');
+    writeFileSync(curExe, 'cur');
+    writeFileSync(partFile, 'part');
+    writeFileSync(futureExe, 'future');
+
+    const updater = createUpdater({
+      currentVersion: '1.2.3',
+      platform: 'win32',
+      arch: 'x64',
+      updatesDir: tmpDir,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        async json() {
+          return { tag_name: 'v1.2.3', html_url: 'https://github.com/wmx43-code/order-assistant/releases/tag/v1.2.3', assets: [] };
+        },
+      }),
+    });
+
+    await updater.check();
+    assert.equal(existsSync(oldExe), false);
+    assert.equal(existsSync(curExe), false);
+    assert.equal(existsSync(partFile), false);
+    assert.equal(existsSync(futureExe), true);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

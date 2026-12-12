@@ -344,11 +344,35 @@ export function createUpdater({
     }
   }
 
+  function cleanupInstalledUpdates() {
+    if (!updatesDir || !existsSync(updatesDir)) return 0;
+    let removed = 0;
+    try {
+      for (const name of readdirSync(updatesDir)) {
+        const full = path.join(updatesDir, name);
+        if (name.endsWith('.part') || name === 'apply-macos-update.sh') {
+          safeUnlink(full);
+          removed += 1;
+          continue;
+        }
+        const verMatch = /(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(name);
+        if (verMatch && !isNewerVersion(verMatch[1], currentVersion)) {
+          safeUnlink(full);
+          removed += 1;
+        }
+      }
+    } catch {
+      // ignore cleanup failures
+    }
+    return removed;
+  }
+
   async function check() {
     const checkedAt = new Date().toISOString();
     const busy = latestState.stage === 'downloading' || latestState.stage === 'verifying' || latestState.stage === 'installing';
     if (busy) return status();
 
+    cleanupInstalledUpdates();
     updateState({ stage: 'checking', error: null });
     try {
       const res = await fetchImpl(LATEST_API, {
@@ -715,5 +739,5 @@ export function createUpdater({
     return { ok: true, url: target };
   }
 
-  return { check, status, download, cancelDownload, installAndRestart, openDownload };
+  return { check, status, download, cancelDownload, installAndRestart, openDownload, cleanup: cleanupInstalledUpdates };
 }
