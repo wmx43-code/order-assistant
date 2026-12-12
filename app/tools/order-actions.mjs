@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { appendFile, copyFile, lstat, mkdtemp, open, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, lstat, mkdtemp, open, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { verifyPrintJpeg } from '../../lib/print-jpeg.mjs';
 import { orderArtworkFolderName, orderArtworkPath, withinWorkspace } from '../main/workspace.mjs';
@@ -589,7 +589,7 @@ export async function reviewShipmentInscription(flow, review, signal, userReply,
 async function isValidLocalJpeg(filePath) {
   let handle;
   try {
-    const info = await stat(filePath);
+    const info = await lstat(filePath);
     if (!info.isFile() || info.size < 12) return false;
     handle = await open(filePath, 'r');
     const head = Buffer.alloc(2);
@@ -600,6 +600,11 @@ async function isValidLocalJpeg(filePath) {
   } finally {
     await handle?.close().catch(() => {});
   }
+}
+
+function isEngravingOrder(flow) {
+  const rows = flow.artworkProcesses;
+  return Array.isArray(rows) && rows.length > 0 && rows.every(item=>item?.process==='雕刻');
 }
 
 export async function inspectLocalOrderArtwork(flow, root) {
@@ -620,20 +625,25 @@ export async function inspectLocalOrderArtwork(flow, root) {
   }
   let chosen = null;
   const orderId = String(flow.orderId);
-  const preferredFolder = typeof flow.orderFolderName === 'string' && flow.orderFolderName.startsWith(orderId)
+  const preferredFolder = typeof flow.orderFolderName === 'string' && flow.orderFolderName.startsWith(orderId) && !/[\\/]/.test(flow.orderFolderName)
     ? flow.orderFolderName
     : orderId;
   const matchesOrderFolder = name => name === orderId || (name.startsWith(orderId) && /^[-\s_，,（(]/.test(name.slice(orderId.length)));
-  for (const shopDir of shopCandidates) {
+  const engravingDirs = shopCandidates.map(shop=>path.join(shop,'雕刻'));
+  const search = isEngravingOrder(flow) ? [...engravingDirs,...shopCandidates]
+    : flow.artworkProcesses?.length ? shopCandidates : [...shopCandidates,...engravingDirs];
+  for (const shopDir of search) {
     const shopAbs = path.resolve(rootReal, shopDir);
     if (!withinWorkspace(rootReal, shopAbs)) continue;
+    if ((await lstat(shopAbs).catch(()=>null))?.isSymbolicLink() ||
+        (engravingDirs.includes(shopDir) && (await lstat(path.dirname(shopAbs)).catch(()=>null))?.isSymbolicLink())) continue;
     // 优先匹配已存在的新命名目录（订单号-物品×数量），再兼容历史纯订单号目录。
     const directNames = preferredFolder !== orderId ? [preferredFolder, orderId] : [orderId];
     for (const folder of directNames) {
       const relative = path.join(shopDir, folder);
       const directory = path.resolve(rootReal, relative);
       if (!withinWorkspace(rootReal, directory)) continue;
-      if (await stat(directory).then(s => s.isDirectory(), () => false)) {
+      if (await lstat(directory).then(s => s.isDirectory(), () => false)) {
         chosen = { directory, relative, exists: true };
         break;
       }
@@ -1064,7 +1074,12 @@ export async function exportFiles(session,root,signal,flow=session.orderAction,i
     ? path.basename(flow.localArtwork.relative)
     : null;
   const folderName = existingPartialFolder || await resolveOrderFolderInfo(flow, { signal });
-  const {directory,relative}=await orderArtworkPath(root,flow.displayShopName,flow.orderId,folderName);
+  // Keep partial legacy orders together, even when the shop's display name changed.
+  const previous = existingPartialFolder ? flow.localArtwork.relative.split(/[\\/]/) : null;
+  const engraving = previous ? previous.length === 3 && previous[1] === '雕刻' : isEngravingOrder(flow);
+  const shopName = previous && [flow.displayShopName,flow.shopName].filter(Boolean).some(name=>shopFolderName(name)===previous[0])
+    ? previous[0] : flow.displayShopName;
+  const {directory,relative}=await orderArtworkPath(root,shopName,flow.orderId,folderName,{engraving});
   const lock=`jpg:${directory}`;
   if(active.has(lock))throw Error('该订单正在保存 JPG，请稍后再试');
   active.add(lock);

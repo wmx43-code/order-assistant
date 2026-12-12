@@ -604,6 +604,27 @@ kbd {
   width: 100%;
   margin: 4px 0;
 }
+.reply-mode {
+  font-size: 12px;
+  padding: 4px 3px 7px;
+}
+.reply-mode [role='group'] {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.reply-mode button {
+  padding: 3px 9px;
+  font-size: 11px;
+  border-radius: 6px;
+}
+.reply-mode button:first-of-type { margin-left: auto; }
+.reply-mode button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--tint);
+  font-weight: 600;
+}
+.reply-mode p { margin: 7px 0; }
 .one-time-task, .schedule-new {
   font-size: 12px;
 }

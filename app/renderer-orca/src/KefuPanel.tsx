@@ -125,7 +125,7 @@ export function KefuPanel({ w }: { w: Workbench }) {
   const rightPanelCards = (snap.cards || []).filter(card => !openedSubByConv.has(String(card.conversationId)))
   const pendingConvIds = new Set(
     (snap.cards || [])
-      .filter(card => card.status === 'pending' || card.status === 'stale')
+      .filter(card => card.status === 'pending' || card.status === 'stale' || card.status === 'unconfirmed')
       .map(card => String(card.conversationId)),
   )
   return <div className="panel-scroll orders">

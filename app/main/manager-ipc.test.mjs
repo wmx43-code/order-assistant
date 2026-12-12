@@ -185,7 +185,7 @@ test('管家派单 IPC', async t => {
     const [once]=await api.automations.list(manager.id);
     assert.ok(once.scheduledAt>=start+60000);
     await api.automations.remove(once.id);
-    const created=await api.automations.createOnce(manager.id,{at:'2099-03-01T09:00',title:'查看任务',prompt:'查询',scope:{shops:'all'}});
+    const created=await api.automations.create(manager.id,{schedule:{kind:'once',at:'2099-03-01T09:00'},title:'查看任务',prompt:'查询',scope:{shops:'all'}});
     assert.equal(created.schedule.kind,'once');
     await api.automations.remove(created.id);
     const child=(await api.listSessions()).find(s=>s.shop?.envId==='East' && s.parentId===manager.id);
@@ -298,6 +298,39 @@ test('管家派单 IPC', async t => {
       await api.managers.setShops(east.id,[]);
     }
   });
+  await t.test('定时分析和新设计直达本店美术，不能补录数据、采纳或生图，缺少成果时不报成功', async t => {
+    const {resolveShopRole} = await import('./shop-roles.mjs');
+    const artist = resolveShopRole('meishu');
+    const tool = name=>artist.tools.find(row=>row.name===name);
+    const saved = [];
+    t.mock.method(tool('meishu_save_design_plan'),'run',async ({shop,args})=>{
+      saved.push([shop.envId,args.status]);
+      return {data:{},summary:{ok:true,id:'mock-design'}};
+    });
+    t.mock.method(tool('meishu_analyze_trends'),'run',async ()=>({data:{},summary:{summary:{daysCovered:2}}}));
+    const row = {title:'分析',prompt:'成员测试：趋势',scope:{shops:['North']},schedule:{kind:'daily',time:'06:30'}};
+    assert.throws(()=>api.automations.create(manager.id,{...row,taskKind:'other'}),/任务类型/);
+    for (const taskKind of ['art-analysis','art-design']) {
+      const design = taskKind==='art-design';
+      const {id}=await api.automations.create(manager.id,{...row,taskKind});
+      memberScript = async ({tools,call,event})=>{
+        for (const name of ['run_powershell','write_file','meishu_generate_mockup','meishu_confirm_sku_match','runShopTask'])
+          assert.ok(!tools.includes(name));
+        assert.equal(tools.includes('meishu_save_design_plan'),design);
+        assert.equal((await call('fake','meishu_capture_trend_snapshot',{query:'q',observedItems:[{}]})).ok,false);
+        assert.equal((await call('save','meishu_save_design_plan',{status:'approved'})).ok,design);
+        if (!design) assert.equal((await call('analyze','meishu_analyze_trends',{})).ok,true);
+        event({type:'text-delta',text:'交付完成'});
+      };
+      const res=await api.automations.runNow(id);
+      assert.equal(res.ok,true,res.summary);
+      memberScript = async ({event})=>event({type:'text-delta',text:'交付完成'});
+      assert.equal((await api.automations.runNow(id)).ok,false);
+      await api.automations.remove(id);
+    }
+    assert.deepEqual(saved,[['North','draft']]);
+  });
+
   const dispatch = (name,text) => ipc('runShopTask',{managerId:manager.id,shop:{name,envId:name},text});
 
   await t.test('子会话回执优先采用本轮最终回复，无回复时采用最后的工具结果', async () => {

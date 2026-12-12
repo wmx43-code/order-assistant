@@ -1,7 +1,8 @@
 import { listSkills } from './skills/index.mjs';
 
 const panelTriggers = new Map([
-  ['manager-schedule', '在管家主页展开「自动化」，点击「新建一次性任务」。也可以在管家对话中安排一次性或重复任务。'],
+  ['manager-schedule', '管家主页 → 自动化 → 新建定时任务。可预约一次或重复执行，也可在对话中安排。'],
+  ['art-scheduled', '管家主页 → 自动化 → 新建定时任务，选择「美术 · 趋势分析」或「美术 · 新设计」。'],
   ['manager-status', '在管家顶部展开「店铺任务」，按店铺、角色、订单号或状态搜索。'],
   ['manager-dispatch', '点击派单回执中的任务，或从管家主页的「事项」进入原任务，直接查看和确认。'],
   ['manager-stop', '在管家「店铺任务」中选中正在运行的任务，点击输入框旁的停止按钮。'],
@@ -14,7 +15,7 @@ const panelTriggers = new Map([
   ['shipper-warehouse', '勾选仓库订单后点击「移入待打单」。'],
   ['art-mockup-set', '在新品方案点击「生成效果图」。'],
   ['art-mockup-revise', '在方案中选图后点击「按意见重新生成所选图」。'],
-  ['kefu-draft', '在现有回复卡上点击「重新拟稿」。'],
+  ['kefu-draft', '在回复卡上点击「重新拟稿」。在管家负责的店铺或客服设置中切换审批和自动回复。'],
 ]);
 
 const catalog = new Map(listSkills().map(({ name, role, description, tools, instructions }) => [name, {

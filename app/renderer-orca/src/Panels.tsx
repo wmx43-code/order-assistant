@@ -28,6 +28,7 @@ import {
 import type { Workbench } from './useWorkbench'
 import { usePreference } from './usePreference'
 import { OneTimeTask, scheduleLabel } from './OneTimeTask'
+import { ReplyMode } from './ReplyMode'
 import type { Automation, FileEntry, Item, Status } from './api'
 import { assertSuccess, errorText, label } from './api'
 import { Avatar, IconButton, ResizableSidebar, RightSidebarPanelCard } from './Shell'
@@ -182,15 +183,14 @@ function Home({ w, manage }: { w: Workbench; manage: () => void }) {
           )}
         >
           {owned.map((s) => (
-            <button
-              key={s.envId}
-              className="panel-row"
-              onClick={() => void w.selectShop(s).catch(w.report)}
-            >
-              <Store />
-              <span>{label(s)}</span>
-              <ChevronRight />
-            </button>
+            <div key={s.envId}>
+              <button className="panel-row" onClick={() => void w.selectShop(s).catch(w.report)}>
+                <Store />
+                <span>{label(s)}</span>
+                <ChevronRight />
+              </button>
+              <ReplyMode w={w} member={w.managed?.find(member => member.shop?.envId===s.envId && !member.taskParentId && member.shopRole==='kefu')} />
+            </div>
           ))}
           {!owned.length && <p className="empty-small">尚未分配店铺</p>}
         </HomeSection>

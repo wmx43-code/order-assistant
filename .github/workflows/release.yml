@@ -31,7 +31,7 @@ jobs:
           - os: windows-latest
             platform: win
             buildCmd: npm run build:win -- --publish never
-          - os: macos-latest
+          - os: macos-15-intel
             platform: mac
             buildCmd: npm run build:mac -- --publish never
     runs-on: ${{ matrix.os }}

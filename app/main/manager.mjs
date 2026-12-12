@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { findCachedShop } from '../shops/cache.mjs';
 import { resolveShopRole, roleCatalog } from './shop-roles.mjs';
+import { isArtTask } from './automations.mjs';
 
 export const shopAliasInstruction = 'displayName 是带编号的店小秘显示名，name 是 Etsy 店名，envId 是 AdsPower 环境 ID。三者指向同一家店。用户使用任一完整名称或环境 ID 时都按本店处理，向用户回复时优先使用显示名。';
 
@@ -111,6 +112,7 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
     if (meta?.status === 'queued') return state('queued',meta.statusText || '排队中');
     if (meta?.status === 'failed') return state('failed',meta.statusText || '失败');
     if (meta?.status === 'waiting') return state('waiting',meta.statusText || '待确认');
+    if (s.shopRole==='kefu' && s.roleUnread > 0) return state('waiting',s.roleUnread+' 条待核对');
     if (waitingForUser(s)) {
       const stage = orders.find(o=>['ready','saved','inscription','artwork-process','listing-retry','review-card'].includes(o.status))?.status;
       const text = {ready:'待保存 JPG',saved:'待确认发货',inscription:'刻字待确认','artwork-process':'工艺待确认','listing-retry':'等待重试','review-card':'待确认审核'};
@@ -172,6 +174,7 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
     if (prepareAction !== undefined && !['audit','ship'].includes(prepareAction)) throw Error('无效的订单准备操作');
     if (orderIds !== undefined && (!prepareAction || !Array.isArray(orderIds) || !orderIds.length || orderIds.some(id=>typeof id !== 'string' || !/^\d{5,30}$/.test(id)))) throw Error('请指定有效的本店订单号');
     const role = resolveShopRole(shopRole);
+    if (isArtTask(automation) && (role.id!=='meishu' || readOnly || automation.managerId!==managerId)) throw Error('美术定时任务仅限本管家的美术成员');
     if (prepareAction && role.id !== 'shipper') throw Error('订单准备任务只能交给发货员');
     shop = ownedShop(manager,shop);
     let child = findChild(manager,shop,role);
@@ -189,7 +192,8 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
       try {
         taskSignal.throwIfAborted();
         if (child.orderAction && child.orderAction.stage !== 'done') throw Error('该店订单流程正在等待用户处理，请先在管家「店铺任务」中处理原任务');
-        summary = await runChild(child.id, text, taskSignal, readOnly === true || Boolean(automation && !prepareAction), {prepareAction,orderIds,taskId,automation,displayName:item.shop.displayName});
+        const queryOnly = readOnly === true || Boolean(automation && !prepareAction && !isArtTask(automation));
+        summary = await runChild(child.id, text, taskSignal, queryOnly, {prepareAction,orderIds,taskId,automation,displayName:item.shop.displayName});
         taskSignal.throwIfAborted();
       } catch (err) { error = taskSignal.aborted ? '已停止' : err.message; }
       const tasks = [...store.sessions.values()].filter(s=>s.taskParentId===child.id && s.taskMeta?.dispatchId===taskId && owns(manager,s)).map(taskInfo);

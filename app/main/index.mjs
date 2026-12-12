@@ -9,6 +9,7 @@ import { attachmentStore, maxFileSize } from './attachments.mjs';
 import { shopFolderName, shopWorkspaceFolder } from '../shops/cache.mjs';
 import { prepareUi } from '../scripts/prepare-ui.mjs';
 import { rolePanelMethods } from './shop-roles.mjs';
+import { replyMode } from './kefu-auto.mjs';
 import { orderSkill, runPanelSkill } from './skills/index.mjs';
 import { skillBrowserMethods } from './skills-ipc.mjs';
 import { openStore, sessionBinding } from './store.mjs';
@@ -16,7 +17,7 @@ import { openDeclareSettings } from './declare-settings.mjs';
 import { openLogisticsSettings } from './logistics-settings.mjs';
 import { openProductSheetSettings } from './product-sheet-settings.mjs';
 import { setDeclareSettings } from '../sku/index.mjs';
-import { automationStore } from './automations.mjs';
+import { automationStore, isArtTask, runArtTask } from './automations.mjs';
 import { boundShopIdentity, matchesShopName, shopDispatcher } from './manager.mjs';
 import { createReviewWorkflow } from '../tools/review-tools.mjs';
 import { assertShopBinding, scopedPanelRead } from './manager-scope.mjs';
@@ -587,14 +588,15 @@ const methods = {
         store.save(s);
       }
       return {id:s.id,title:s.title,modelId:s.modelId,createdAt:s.createdAt,busy,...(s.effort && {effort:s.effort}),...sessionBinding(s),
-        ...(s.shop && s.parentId && {managerState:dispatcher.taskState(s)})};
+        ...(s.shop && s.parentId && {managerState:dispatcher.taskState(s)}),
+        ...(s.shopRole==='kefu' && !s.taskParentId && {replyMode:replyMode(s)})};
     }).sort((a,b)=>b.createdAt-a.createdAt);
   },
   listManagers: () => store.listManagers(),
   managerItems: id=>dispatcher.items(id),
   listAutomations: id=>automations.manage(id,{action:'list'}),
-  createOneTimeAutomation:(managerId,row)=>automations.manage(managerId,{action:'create',title:row.title,prompt:row.prompt,
-    scope:row.scope,schedule:{kind:'once',at:row.at}}),
+  createAutomation:(managerId,row)=>automations.manage(managerId,{action:'create',title:row.title,prompt:row.prompt,
+    scope:row.scope,taskKind:row.taskKind ?? 'general',schedule:row.schedule}),
   setAutomationEnabled(id,enabled) {
     if (typeof enabled !== 'boolean') throw Error('无效的启用状态');
     return automations.manage(automations.owner(id),{action:enabled ? 'enable' : 'disable',id});
@@ -930,7 +932,8 @@ else {
     automations = automationStore(app.getPath('userData'),{
       getManager:id=>store.sessions.get(id), busy:id=>running.has(id) || dispatcher.busy(id),
       changed:id=>notify('automations:changed',id),
-      run:(automation,scope)=>beginTurn(automation.managerId,automation.prompt,new AbortController().signal,false,{automation,scope})
+      run:(automation,scope)=>isArtTask(automation) ? runArtTask(automation,scope,shopCatalog(),dispatcher.dispatch)
+        : beginTurn(automation.managerId,automation.prompt,new AbortController().signal,false,{automation,scope})
     });
     automationTimer = setInterval(()=>automations.tick().catch(err=>console.error('自动化调度失败',err.message)),1000);
     automationTimer.unref();

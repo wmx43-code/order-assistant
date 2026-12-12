@@ -2,11 +2,34 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
+const taskKinds = ['general','art-analysis','art-design'];
+export const isArtTask = task => task?.taskKind === 'art-analysis' || task?.taskKind === 'art-design';
+
+// Each selected shop gets its own receipt, even if a different shop is missing its artist.
+export async function runArtTask(task, scope, shops, dispatch) {
+  if (!isArtTask(task)) throw Error('请指定美术任务类型');
+  const results = await Promise.all(scope.map(async envId=>{
+    const shop = shops.find(s=>s.envId===envId);
+    const label = shop?.displayName || shop?.name || envId;
+    try {
+      if (!shop) throw Error('找不到对应店铺');
+      const receipt = await dispatch({managerId:task.managerId,shop,shopRole:'meishu',text:task.prompt,waitForReceipt:true},
+        new AbortController().signal,task);
+      if (!receipt.ok) throw Error(receipt.error || '美术任务未完成');
+      return {ok:true,text:label+' 已完成'};
+    } catch (error) { return {ok:false,text:label+' '+error.message}; }
+  }));
+  const summary = results.map(r=>r.text).join('，');
+  if (results.some(r=>!r.ok)) throw Error(summary);
+  return summary;
+}
+
 export const manageAutomationTool = {
   name:'manage_automation', description:'管理当前管家的定时任务。修改、启停、删除时先按名称 list 找到 id。',
   inputSchema:{type:'object',required:['action'],additionalProperties:false,properties:{
     action:{type:'string',enum:['create','update','delete','list','enable','disable']}, id:{type:'string'},
     title:{type:'string'}, prompt:{type:'string'}, enabled:{type:'boolean'},
+    taskKind:{type:'string',enum:taskKinds,description:'管家常规任务 general，美术趋势分析 art-analysis，美术新设计草稿 art-design'},
     schedule:{type:'object',required:['kind'],properties:{
       kind:{type:'string',enum:['once','daily','weekly','interval'],description:'只执行一次用 once，只有明确要求重复才使用其他类型'},
       at:{type:'string',description:'once 指定本地时间 YYYY-MM-DDTHH:mm，与 delayMinutes 二选一'},
@@ -101,7 +124,8 @@ export function automationStore(dir,{getManager,run,changed = ()=>{},busy = ()=>
     }
     if (!create && action !== 'update') throw Error('无效的自动化操作');
     const row = {...old};
-    for (const k of ['title','prompt','scope','schedule','enabled']) if (Object.hasOwn(args,k)) row[k] = structuredClone(args[k]);
+    for (const k of ['title','prompt','scope','schedule','enabled','taskKind']) if (Object.hasOwn(args,k)) row[k] = structuredClone(args[k]);
+    if (row.taskKind !== undefined && !taskKinds.includes(row.taskKind)) throw Error('请选择有效的任务类型');
     for (const k of ['title','prompt']) {
       if (typeof row[k] !== 'string' || !row[k].trim() || row[k].length > (k === 'title' ? 120 : 64000)) throw Error('请填写有效的任务名称和内容');
       row[k] = row[k].trim();

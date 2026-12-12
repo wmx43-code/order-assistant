@@ -27,6 +27,8 @@ export type KefuReplyCard = {
   draftZh: string
   replyStyle?: ReplyStyle
   draftRevision?: number
+  autoNotice?: string
+  autoChecking?: boolean
   screenshot?: string | null
   status: 'pending' | 'unconfirmed' | 'stale' | 'sent' | string
 }
@@ -79,7 +81,7 @@ export function KefuCard({
   }, [draft, draftRevision])
   const style = card.replyStyle ?? 'warm'
   const edited = text.trim() !== card.draft.trim()
-  const locked = busy || card.status !== 'pending'
+  const locked = busy || card.autoChecking || card.status !== 'pending'
   const image = shot(card.screenshot)
   return <section className="review-card" aria-label={`${card.buyerName} 的待回复消息`}>
     <header className="review-heading"><MessageSquareReply /><div>
@@ -106,6 +108,8 @@ export function KefuCard({
         onChange={event => setText(event.target.value)} />
     </label>
     <small style={{ whiteSpace: 'pre-line' }}>{edited ? '原稿的中文意思' : '拟回复的中文意思'}{'\n'}{card.draftZh || '暂无'}</small>
+    {card.autoNotice && <small>{card.autoNotice}</small>}
+    {card.autoChecking && <small role="status">正在核对自动回复条件…</small>}
     {rehearsal && <p className="order-warning">当前是演练，点同意也不会向 Etsy 发送。</p>}
     {!adsConnected && card.status === 'pending' && <p className="order-warning">当前未连接到 AdsPower（或未打开本店窗口），暂不可发送回复。</p>}
     {card.status === 'unconfirmed' && <p className="order-warning">回读没有看到这句回复。请到 Etsy 核对，不要重复发送。</p>}
@@ -116,14 +120,14 @@ export function KefuCard({
         <button
           type="button"
           className="primary"
-          disabled={busy || !text.trim() || !adsConnected}
+          disabled={locked || !text.trim() || !adsConnected}
           title={!adsConnected ? '请先在 AdsPower 打开本店窗口后再发送' : undefined}
           onClick={() => onAgree(text)}
         >
           同意并发送
         </button>
       )}
-      {card.status === 'pending' && <button type="button" className="secondary" disabled={busy} onClick={() => onRedraft()}>重新拟稿</button>}
+      {card.status === 'pending' && <button type="button" className="secondary" disabled={locked} onClick={() => onRedraft()}>重新拟稿</button>}
       <button type="button" className="secondary" disabled={busy} onClick={onDismiss}>{card.status === 'pending' ? '忽略' : '关闭提示'}</button>
     </footer>
   </section>

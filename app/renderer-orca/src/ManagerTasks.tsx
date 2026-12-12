@@ -14,6 +14,8 @@ function taskRow(w: Workbench, s: Session) {
   const title = [shop, role, meta?.workerLabel].filter(Boolean).join(' · ')
   const detail = orders || (s.taskParentId ? s.title : '') || ''
   const permission = w.needsPermission(s.id)
+  if (!permission && s.shopRole==='kefu' && !s.taskParentId && s.unread)
+    return {id:s.id, title, detail, status:'waiting', statusText:s.unread+' 条待核对'}
   const status = permission ? 'waiting' : s.managerState?.status === 'queued' ? 'queued' :
     w.sessionBusy(s) ? 'running' : s.managerState?.status || meta?.status || 'idle'
   const statusText = permission ? '等待授权' : status === 'running' ? '工作中' :

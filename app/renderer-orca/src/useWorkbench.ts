@@ -300,7 +300,11 @@ export function useWorkbench(api: AgentApi) {
           return
         }
         if (e.type === 'shop-role-update') {
-          setSessions(rows => rows.map(s => s.id === id ? { ...s, unread: e.unread } : s))
+          setSessions(rows => rows.map(s => {
+            if (s.id !== id) return s
+            const clear = s.shopRole==='kefu' && !s.taskParentId && s.unread && !e.unread && s.managerState?.status==='waiting'
+            return { ...s, unread: e.unread, ...(clear && {managerState:undefined}) }
+          }))
           return
         }
         activity.current[id] = (activity.current[id] || 0) + 1

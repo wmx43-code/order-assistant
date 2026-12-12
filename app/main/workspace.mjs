@@ -74,7 +74,7 @@ export function orderArtworkFolderName(orderId, items = []) {
   return combined.replace(/[. ]+$/g, '') || id;
 }
 
-export async function orderArtworkPath(root, shopName, orderId, folderName = orderId) {
+export async function orderArtworkPath(root, shopName, orderId, folderName = orderId, {engraving = false} = {}) {
   if (typeof shopName !== 'string' || !shopName.trim()) throw Error('缺少面板店铺名，无法确定保存目录');
   if (!/^\d{5,30}$/.test(orderId)) throw Error('订单号无效');
   const targetFolder = typeof folderName === 'string' && folderName.trim() ? folderName.trim() : orderId;
@@ -86,10 +86,11 @@ export async function orderArtworkPath(root, shopName, orderId, folderName = ord
   const shop = shopFolderName(shopName);
   let directory = workspacePath(root);
   let relative = '';
-  for (const part of [shop, targetFolder]) {
+  for (const part of engraving ? [shop,'雕刻',targetFolder] : [shop,targetFolder]) {
     relative = path.join(relative, part);
     try { await fs.promises.mkdir(path.join(directory, part)); }
     catch (err) { if (err.code !== 'EEXIST') throw err; }
+    if ((await fs.promises.lstat(path.join(directory,part))).isSymbolicLink()) throw Error('订单目录不能使用链接');
     directory = workspacePath(root, relative);
   }
   return { directory, relative };

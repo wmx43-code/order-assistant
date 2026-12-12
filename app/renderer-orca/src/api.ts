@@ -33,6 +33,7 @@ export type TaskMeta = {
   updatedAt?: number
 }
 export type Session = {
+  replyMode?: 'auto' | 'approval'
   shopRole?: ShopRole
   hasHistory?: boolean
   unread?: number
@@ -272,9 +273,10 @@ export type Item = {
 }
 export type Automation = {
   id: string
+  taskKind?: 'general' | 'art-analysis' | 'art-design'
   title: string
   enabled: boolean
-  schedule?: { kind?: string; time?: string; everyHours?: number; at?: string; delayMinutes?: number }
+  schedule?: { kind?: string; time?: string; days?: number[]; everyHours?: number; at?: string; delayMinutes?: number }
   scheduledAt?: number
   lastRunAt?: number | null
   nextRunAt?: string | number | null
@@ -464,7 +466,7 @@ export type AgentApi = {
 
   manager?: { items(id: string): Promise<Item[]>; onItemsChanged?(fn: () => void): () => void }
   automations?: {
-    createOnce?(managerId: string, row: { title: string; prompt: string; at: string; scope: { shops: 'all' | string[] } }): Promise<Automation>
+    create?(managerId: string, row: { title: string; prompt: string; taskKind: Automation['taskKind']; schedule: NonNullable<Automation['schedule']>; scope: { shops: 'all' | string[] } }): Promise<Automation>
     list(id: string): Promise<Automation[]>
     setEnabled?(id: string, enabled: boolean): Promise<Result | void>
     runNow?(id: string): Promise<Result | void>

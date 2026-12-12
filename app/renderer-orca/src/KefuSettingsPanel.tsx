@@ -15,6 +15,7 @@ import type { Workbench } from './useWorkbench'
 import { errorText, label } from './api'
 import { IconButton } from './Shell'
 import type { ReplyStyle } from './KefuCard'
+import { ReplyMode } from './ReplyMode'
 
 type BuyerOrderItem = {
   title: string
@@ -80,7 +81,9 @@ type ThreadMemoryRow = {
   memory: BuyerMemory
 }
 
+
 type SettingsStatePayload = {
+  autoLog?: { buyer: string; at: number; status: string }[]
   ok?: boolean
   replyStyle?: ReplyStyle
   replyStyles?: Array<{ id: ReplyStyle; label: string }>
@@ -117,6 +120,7 @@ export function KefuSettingsPanel({ w }: { w: Workbench }) {
     : ''
 
   const [replyStyle, setReplyStyle] = useState<ReplyStyle>('warm')
+  const [autoLog,setAutoLog] = useState<NonNullable<SettingsStatePayload['autoLog']>>([])
   const [replyStyles, setReplyStyles] = useState(DEFAULT_STYLES)
   const [customRules, setCustomRules] = useState('')
   const [threads, setThreads] = useState<ThreadMemoryRow[]>([])
@@ -129,6 +133,7 @@ export function KefuSettingsPanel({ w }: { w: Workbench }) {
 
   const applyData = useCallback((data: SettingsStatePayload | null | undefined) => {
     if (!data) return
+    if (data.autoLog) setAutoLog(data.autoLog)
     if (data.replyStyle) setReplyStyle(data.replyStyle)
     if (Array.isArray(data.replyStyles) && data.replyStyles.length) setReplyStyles(data.replyStyles)
     if (typeof data.customRules === 'string') setCustomRules(data.customRules)
@@ -225,6 +230,13 @@ export function KefuSettingsPanel({ w }: { w: Workbench }) {
       {w.shop && <small>{label(w.shop)}</small>}
       {error && <p className="error" role="alert">{error}</p>}
       {notice && <p role="status"><small>{notice}</small></p>}
+      <section className="mt-2 grid gap-2 rounded-lg border border-line p-2.5">
+        <ReplyMode w={w} member={w.sessions.find(s=>s.id===kefuSessionId)} />
+        <small>审批模式只拟稿，点「同意并发送」后才会发送。自动模式仅处理开启后的新咨询。</small>
+        {!!autoLog.length && <details><summary>最近自动回复记录</summary>
+          {autoLog.map((row,i)=><small key={i}>{formatTime(row.at)} · {row.buyer} · {row.status==='sent' ? '已回读确认' : '请核对'}</small>)}
+        </details>}
+      </section>
 
       <section className="mt-2 grid gap-2 rounded-lg border border-line bg-background p-2.5 text-xs">
         <div className="font-medium text-foreground">默认回复风格与店铺规则</div>

@@ -907,6 +907,9 @@ test('订单文件夹命名为「订单号-仓库物品名×数量」，并兼�
   const found = await inspectLocalOrderArtwork({ orderId: '8000012345', displayShopName: 'DemoShop', items: [{ sku: 'DEMO-SET-4' }] }, root);
   assert.equal(found.complete, true);
   assert.equal(found.relative, path.join('DemoShop', '8000012345-示例木质四件套×1'));
+  const legacy = await inspectLocalOrderArtwork({orderId:'8000012345',displayShopName:'DemoShop',items:[{}],artworkProcesses:[{process:'雕刻'}]},root);
+  assert.equal(legacy.complete,true);
+  assert.equal(legacy.relative,relative);
 
   await assert.rejects(orderArtworkPath(root, 'DemoShop', '8000012345', '9999999999-evil'), /订单文件夹名无效/);
 });

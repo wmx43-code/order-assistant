@@ -4,9 +4,9 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { skillBrowserMethods } from './skills-ipc.mjs';
 
-test('技能目录列出四种角色下现有的 15 个技能，详情提供完整正文和工具', () => {
+test('技能目录列出四种角色下现有的 16 个技能，详情提供完整正文和工具', () => {
   const summaries = skillBrowserMethods.listSkills();
-  assert.equal(new Set(summaries.map(skill => skill.name)).size, 15);
+  assert.equal(new Set(summaries.map(skill => skill.name)).size, 16);
   const counts = {};
   for (const summary of summaries) {
     const { name, role, title, description } = summary;
@@ -21,10 +21,13 @@ test('技能目录列出四种角色下现有的 15 个技能，详情提供完�
     assert.deepEqual(tools, /^tools: (.+)$/m.exec(source)[1].split(',').map(tool => tool.trim()));
     if (name === 'shipper-audit') assert.match(panelTrigger, /处理整店待审核/);
   }
-  assert.deepEqual(counts, { shipper: 7, meishu: 3, kefu: 1, manager: 4 });
+  assert.deepEqual(counts, { shipper: 7, meishu: 4, kefu: 1, manager: 4 });
   const schedule = skillBrowserMethods.readSkill('manager-schedule');
   assert.deepEqual(schedule.tools,['manage_automation']);
-  assert.match(schedule.panelTrigger,/新建一次性任务/);
+  assert.match(schedule.panelTrigger,/新建定时任务/);
+  assert.match(schedule.instructions,/art-analysis.*art-design/);
+  assert.match(skillBrowserMethods.readSkill('art-scheduled').instructions,/meishu_save_design_plan/);
+  assert.match(skillBrowserMethods.readSkill('kefu-draft').instructions,/退款.*纠纷/);
   assert.match(schedule.instructions,/delayMinutes.*YYYY-MM-DDTHH:mm/);
 });
 

@@ -23,7 +23,7 @@ function chats() {
   }, ...older];
 }
 
-function setup({ rehearsal = false, thread, readShop, orderHint, notifyDesktop, translate, draftReply, styleFile, boundShop = shop } = {}) {
+function setup({ rehearsal = false, thread, readShop, orderHint, notifyDesktop, translate, draftReply, styleFile, boundShop = shop, beforeSend, afterSend, children=[] } = {}) {
   const session = { id: 'kefu-1', shop: boundShop, shopRole: 'kefu', history: [] };
   const events = [];
   const sent = [];
@@ -31,7 +31,7 @@ function setup({ rehearsal = false, thread, readShop, orderHint, notifyDesktop, 
   const handle = (name, fn) => { handle.map.set(name, fn); };
   handle.map = new Map();
   const runtime = createKefuRuntime({
-    handle, notify: (id, data, unread) => events.push({ id, data, unread }), sessions: () => [session],
+    handle, notify: (id, data, unread) => events.push({ id, data, unread }), sessions: () => [session,...children],
   }, {
     autostart: false,
     rehearsal: () => rehearsal,
@@ -46,10 +46,106 @@ function setup({ rehearsal = false, thread, readShop, orderHint, notifyDesktop, 
       const chat = chats().find(item => item.conversationId === conversationId);
       return chat ? { messages: chat.messages } : { missing: true };
     },
-    async deliver(request) { sent.push(request); return { submitted: true, thread: { messages: [{ from: 'shop', text: request.text }] } }; },
+    async deliver(request) {
+      beforeSend?.();
+      request.checkAuto?.(thread);
+      sent.push(request);
+      return afterSend ? afterSend(request) : { submitted: true, thread: { messages: [{ from: 'shop', text: request.text }] } };
+    },
   });
   return { session, events, sent, notices, runtime, call: (name, payload) => handle.map.get(name)({ session, shop, payload }) };
 }
+
+function autoCase({original='Thank you very much!', age=1000, classify='routine', zh='非常感谢！', enable=true, ...options}={}) {
+  const incoming={id:'in-1',from:'buyer',text:original,at:0};
+  const thread={conversationId:'1001',messages:[incoming]};
+  const ctx=setup({
+    readShop:async()=>({chats:[{conversationId:'1001',buyerName:'Jane',unread:true,preview:original,updatedAt:incoming.at}]}),
+    translate:async texts=>new Map(texts.map(t=>[translationKey(t),zh])),
+    draftReply:async()=>({draft:'You are very welcome!',draftZh:'不客气，很高兴能帮助您！',replyClass:classify}),
+    thread,...options,
+  });
+  if (enable) ctx.runtime.saveSettings(ctx.session,{replyMode:'auto',confirmAuto:true});
+  incoming.at=(ctx.session.kefu?.autoReply?.since || Date.now())+age;
+  return {...ctx,incoming,thread};
+}
+
+test('默认审批，启用须本人确认，开启前已有卡片和更换管家后的消息不自动发送',async()=>{
+  const {session,runtime,call,sent}=autoCase({enable:false});
+  assert.equal(runtime.settingsState(session).replyMode,'approval');
+  assert.throws(()=>runtime.saveSettings(session,{replyMode:'auto'}),/确认/);
+  assert.throws(()=>runtime.saveSettings(session,{replyMode:'auto',confirmAuto:true,managerId:'elsewhere'}),/管家/);
+  await call('refresh');
+  runtime.saveSettings(session,{replyMode:'auto',confirmAuto:true});
+  await call('refresh');
+  assert.equal(sent.length,0);
+  session.parentId='new';
+  assert.equal(runtime.settingsState(session).replyMode,'approval');
+});
+
+test('托管只发送新普通咨询一次，回读确认后记录',async()=>{
+  const {session,call,sent}=autoCase();
+  await call('refresh');
+  assert.equal(sent.length,1,JSON.stringify(session.kefu.cards));
+  assert.equal(session.kefu.autoLog[0].status,'sent');
+  await call('refresh');
+  assert.equal(sent.length,1);
+});
+
+test('托管兼容已打开的买家会话，按实际消息 ID 核对一次，旧审批卡不被挤掉',async t=>{
+  const dir=mkdtempSync(path.join(tmpdir(),'auto-thread-'));
+  const prev=process.env.ORDER_ASSISTANT_SHOPS_DIR;
+  process.env.ORDER_ASSISTANT_SHOPS_DIR=dir;
+  t.after(()=>{
+    if (prev===undefined) delete process.env.ORDER_ASSISTANT_SHOPS_DIR;
+    else process.env.ORDER_ASSISTANT_SHOPS_DIR=prev;
+    rmSync(dir,{recursive:true,force:true});
+  });
+  const child={id:'child',taskParentId:'kefu-1',shop,shopRole:'kefu',history:[],taskMeta:{kind:'kefu-thread',conversationId:'1001'}};
+  const ctx=autoCase({children:[child],afterSend:({text})=>{
+    ctx.thread.messages.push({from:'shop',id:'out-1',text,at:ctx.incoming.at+1000});
+    return {submitted:true,thread:ctx.thread};
+  }});
+  const approvals=Array.from({length:5},(_,i)=>({conversationId:String(2000+i),messageId:'refund-'+i,
+    status:'pending',original:'Refund',replyStyle:'warm',draftStyled:true}));
+  ctx.session.kefu.cards.push(...approvals);
+  await ctx.call('refresh');
+  assert.equal(ctx.sent.length,1,JSON.stringify(ctx.session.kefu.cards.slice(-1)));
+  assert.equal(child.taskMeta.statusText,'已回复');
+  await ctx.call('refresh');
+  assert.equal(ctx.sent.length,1);
+  assert.deepEqual(ctx.session.kefu.cards.map(c=>c.messageId),approvals.map(c=>c.messageId));
+});
+
+test('退款、纠纷、译文风险、附件、旧消息、无分类、演练或已回复都不能自动发送',async()=>{
+  for (const options of [{original:'Can I get a refund?'},{original:'I opened a dispute'},{zh:'请取消订单'},
+    {age:-1000},{classify:'approval'},{classify:null},{rehearsal:true},{translate:async()=>null},
+    {draftReply:async()=>null},{images:true},{answered:true},{earlier:true}]) {
+    const {call,thread,incoming,sent}=autoCase(options);
+    if (options.images) incoming.images=['photo'];
+    if (options.answered) thread.messages.push({from:'shop',text:'Thanks!'});
+    if (options.earlier) thread.messages.unshift({from:'buyer',text:'I have another question.'});
+    await call('refresh');
+    assert.equal(sent.length,0,JSON.stringify(options));
+  }
+});
+
+test('发送前再次核对买家和设置，结果不明时保留待核对卡且不重发',async()=>{
+  for (const off of [true,false]) {
+    const ctx=autoCase({beforeSend:()=>{
+      if (off) ctx.runtime.saveSettings(ctx.session,{replyMode:'approval'});
+      else ctx.incoming.id='new';
+    }});
+    await ctx.call('refresh');
+    assert.equal(ctx.sent.length,0);
+    assert.equal(ctx.session.kefu.cards[0].status,'pending');
+  }
+  const ctx=autoCase({afterSend:req=>({submitted:true,thread:{messages:[{from:'shop',text:req.text},{from:'buyer',text:'Something else'}]}})});
+  await ctx.call('refresh');await ctx.call('refresh');
+  assert.equal(ctx.sent.length,1);
+  assert.equal(ctx.session.kefu.cards[0].status,'unconfirmed');
+  assert.equal(ctx.session.kefu.autoLog[0].status,'review');
+});
 
 test('ADS 读到未读消息后提醒，卡片带截图、中文翻译和可改的拟回复，最近只留 5 位', async () => {
   const { session, events, runtime, call } = setup({ rehearsal: true });

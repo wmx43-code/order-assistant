@@ -544,6 +544,7 @@ test('预览阶段使用截图，只有用户明确确认保存后才触发 Canv
   const engravingJpeg=Buffer.from('ffd8ffe000104a46494600010100000100010000ffc0000b0803e803e801011100ffda0008010100003f0000ffd9','hex');
   const flow={
     orderId,displayShopName:'SHOP01-Demo',action:'ship',stage:'sample',index:0,files:[],items:[{sku:'TKCOOK-CS'}],
+    artworkProcesses:[{process:'雕刻'}],orderFolderName:orderId+'-木勺×1',
     proofs:[{designName:orderId,designPath:'/design/DAOrder123/edit',sampleLayout:{verified:true,version:shopArtworkLayoutVersion,expected:[[],[]]},previewHash:hash,engravingHash:hash}],
     askedIn:'preview',
   };
@@ -569,9 +570,27 @@ test('预览阶段使用截图，只有用户明确确认保存后才触发 Canv
   const files=await actions.exportFiles(session,workspace,signal,flow,0,{downloadProof});
   assert.equal(calls,1);
   assert.equal(files.length,2);
+  assert.equal(files[0],join('SHOP01-Demo','雕刻',flow.orderFolderName,orderId+'-效果图.jpg'));
+  const found=await actions.inspectLocalOrderArtwork({...flow,orderFolderName:undefined},workspace);
+  assert.equal(found.complete,true);
+  assert.deepEqual(found.existingFiles,files);
+  const other=await actions.inspectLocalOrderArtwork({...flow,artworkProcesses:[{process:'水晶标'}]},workspace);
+  assert.equal(other.exists,false);
+  assert.equal(other.relative,join('SHOP01-Demo',flow.orderFolderName));
   const {readFile}=await import('node:fs/promises');
   assert.deepEqual(await readFile(join(workspace,files[0])),effectJpeg);
   assert.deepEqual(await readFile(join(workspace,files[1])),engravingJpeg);
+  // Complete older orders in their original folder, without splitting the pair.
+  const {writeFile,mkdir}=await import('node:fs/promises');
+  const old=join('OldShop',orderId);
+  await mkdir(join(workspace,old),{recursive:true});
+  await writeFile(join(workspace,old,orderId+'-效果图.jpg'),effectJpeg);
+  const legacy={...flow,displayShopName:'NewShop',shopName:'OldShop'};
+  legacy.localArtwork=await actions.inspectLocalOrderArtwork(legacy,workspace);
+  assert.equal(legacy.localArtwork.complete,false);
+  const added=await actions.exportFiles(session,workspace,signal,legacy,0,{downloadProof});
+  assert.equal(added[1],join(old,orderId+'-刻字稿.jpg'));
+  assert.equal((await actions.inspectLocalOrderArtwork(legacy,workspace)).complete,true);
 });
 
 test('未通过样例布局核验的预览不能保存，即使会话已经有两张 JPG', async () => {
