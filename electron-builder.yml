@@ -11,8 +11,7 @@ files:
 asar: true
 asarUnpack:
   - out/main/**/*
-  - "**/node_modules/sharp/**/*"
-  - "**/node_modules/@img/**/*"
+  - "**/node_modules/**/*"
 extraResources:
   - from: app/skills
     to: skills

@@ -142,6 +142,7 @@ async function runCodex({cli,model,cwd,server,prompt,messages,signal,event,permi
   } finally {await conn.close();}
 }
 let apiToolCatalog;
+let shopAliasNote = '';
 async function loadApiToolDefs() {
   if (!apiToolCatalog) {
     const [mgr, auto, roles, skills] = await Promise.all([
@@ -150,12 +151,15 @@ async function loadApiToolDefs() {
       import('../shop-roles.mjs'),
       import('../skills/index.mjs'),
     ]);
-    const roleTools = typeof roles.allRoleTools === 'function' ? roles.allRoleTools() : (roles.roleCatalog ? roles.roleCatalog().flatMap(r => Array.isArray(r.tools) ? r.tools : []) : []);
+    shopAliasNote = mgr.shopAliasInstruction || '';
+    const roleTools = Object.values(roles.shopRoles || {}).flatMap(r => Array.isArray(r.tools) ? r.tools : []);
     apiToolCatalog = [
       ...definitions,
       ...generalDefinitions,
+      roles.attachmentImageTool,
       reviewTool,
       ...(mgr.shopControlTools || []),
+      mgr.setShopsTool,
       auto.manageAutomationTool,
       ...roleTools,
       skills.loadSkillTool,
@@ -166,6 +170,20 @@ async function loadApiToolDefs() {
     ].filter(Boolean);
   }
   return apiToolCatalog;
+}
+function serializeMcpTools(defs, names, boundTools) {
+  return defs
+    .filter(tool => tool?.name && names.has(tool.name))
+    .map(tool => {
+      if (tool.name === 'dxm_order_states' && boundTools) {
+        return {
+          name: tool.name,
+          description: `读取绑定店铺在店小秘面板里的订单状态和各组数量。${shopAliasNote} 查询本店全部订单时省略 envId 和 orderIds，指定订单时传真实订单号。`,
+          inputSchema: tool.inputSchema,
+        };
+      }
+      return { name: tool.name, description: tool.description, inputSchema: tool.inputSchema };
+    });
 }
 const adapters={claude:runClaude,codex:runCodex};
 export async function runCli({cli,model,settings,messages,signal,event,call,cwd,onClose,permission,tools,extraTools = [],attachmentInput,effort}) {
@@ -188,8 +206,11 @@ export async function runCli({cli,model,settings,messages,signal,event,call,cwd,
     const names = new Set(tools ?? [...defaultTools, ...extraTools]);
     let server;
     if (names.size) {
+      const defs = await loadApiToolDefs();
+      const toolsFile = path.join(dir, 'tools.json');
+      await writeFile(toolsFile, JSON.stringify(serializeMcpTools(defs, names, Boolean(tools))), { mode: 0o600 });
       bridge=await broker(call,signal,maxSteps,names);
-      server={command:process.execPath,args:[scopedMcp],env:{...bridge.env,ORDER_ASSISTANT_TOOLS:JSON.stringify([...names]),ORDER_BOUND_TOOLS:tools ? '1' : '0'}};
+      server={command:process.execPath,args:[scopedMcp],env:{...bridge.env,ORDER_ASSISTANT_TOOLS:JSON.stringify([...names]),ORDER_ASSISTANT_TOOLS_FILE:toolsFile,ORDER_BOUND_TOOLS:tools ? '1' : '0'}};
     }
     const adapter=adapters[cli.id] || runAcp;
     const prompt=messages[0].content+(!server ? '\n仅根据消息作答。' : tools ? '\n只使用本轮 orders MCP 服务列出的工具。' : '\n应用工具均在 orders MCP 服务。用户要求应用读写文件、操作网页或查订单时，调用 orders 中对应的工具，由应用展示结果及确认卡片。');
