@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AgentApi,
   AgentEvent,
@@ -111,8 +111,28 @@ export function useWorkbench(api: AgentApi) {
   const [models, setModels] = useState<Model[]>([]),
     [settings, setSettings] = useState<Settings>({}),
     [status, setStatus] = useState<Status>({})
-  const [selected, selectId] = useState(''),
+  const [rootId, selectId] = useState(''),
+    [focusedTask, focusTask] = useState(''),
     [messages, setMessages] = useState<Record<string, ChatLine[]>>({})
+  const managerHome = managers.find(m => m.id === rootId)
+  const managed = useMemo(() => {
+    if (!managerHome) return []
+    const owned = new Set(managerHome.managedShops)
+    const all = sessions.filter(s => s.shop && s.parentId === managerHome.id && owned.has(s.shop.envId))
+    const parents = new Map(all.filter(s => !s.taskParentId).map(s => [s.id,s]))
+    return all.filter(s => {
+      if (!s.taskParentId) return true
+      const parent = parents.get(s.taskParentId)
+      return !!parent && parent.shop?.envId === s.shop?.envId && parent.shopRole === s.shopRole
+    })
+  }, [managerHome, sessions])
+  const selected = focusedTask && managed.some(s => s.id === focusedTask) ? focusedTask : rootId
+  const managerId = selected !== rootId ? rootId : undefined
+  function openManaged(id: string) {
+    if (!managerHome) return
+    ++selectionToken.current
+    focusTask(id)
+  }
   const [busy, setBusy] = useState<Record<string, boolean>>({}),
     [pending, setPending] = useState<Record<string, AgentEvent[]>>({})
   const [notice, setNotice] = useState(''),
@@ -127,7 +147,7 @@ export function useWorkbench(api: AgentApi) {
   const starting = useRef(new Set<string>())
   const creatingFirstChat = useRef(false)
   const queued = useRef(new Map<string, { envId: string; ids: string[]; reviewed: boolean }>())
-  const pendingReplies = useRef(new Map<string, string[]>())
+  const pendingReplies = useRef(new Map<string, { text: string; managerId?: string }[]>())
   const [queuedReplies, setQueuedReplies] = useState<Record<string, string[]>>({})
   const batchOutput = useRef(new Map<string, string>())
   const responding = useRef(new Set<string>())
@@ -230,7 +250,7 @@ export function useWorkbench(api: AgentApi) {
         let tick: number | undefined, rows: Message[]
         do {
           tick = activity.current[selected]
-          rows = await api.getHistory(selected)
+          rows = await api.getHistory(selected,managerId)
         } while (active && tick !== activity.current[selected])
         if (!active) return
         setMessages((old) => {
@@ -249,7 +269,7 @@ export function useWorkbench(api: AgentApi) {
     return () => {
       active = false
     }
-  }, [api, selected, report])
+  }, [api, selected, managerId, report])
   const update = useCallback(
     (id: string, apply: (rows: ChatLine[]) => ChatLine[]) =>
       setMessages((old) => ({ ...old, [id]: apply(old[id] || []) })),
@@ -487,15 +507,15 @@ export function useWorkbench(api: AgentApi) {
           batchOutput.current.delete(id)
           const queuedList = pendingReplies.current.get(id)
           if (queuedList?.length) {
-            const nextText = queuedList.shift()!
+            const { text: nextText, managerId } = queuedList.shift()!
             if (!queuedList.length) pendingReplies.current.delete(id)
-            setQueuedReplies(old => ({ ...old, [id]: [...(pendingReplies.current.get(id) || [])] }))
+            setQueuedReplies(old => ({ ...old, [id]: queuedList.map(row => row.text) }))
             if (e.type !== 'error' || !/已停止/.test(String(e.message || ''))) {
               const msgId = crypto.randomUUID()
               activeRuns.current.add(id)
               update(id, (rows) => [...rows, { id: msgId, role: 'user', text: nextText, ts: Date.now() }])
               setBusy((old) => ({ ...old, [id]: true }))
-              void api.send(id, nextText).then(assertSuccess).catch((err) => {
+              void api.send(id, nextText, managerId ? { managerId } : undefined).then(assertSuccess).catch((err) => {
                 activeRuns.current.delete(id)
                 update(id, (rows) => rows.filter((r) => r.id !== msgId))
                 setBusy((old) => ({ ...old, [id]: false }))
@@ -523,6 +543,7 @@ export function useWorkbench(api: AgentApi) {
   )
   const select = (id: string) => {
     ++selectionToken.current
+    focusTask('')
     selectId(id)
   }
   async function selectShop(shop: Shop, role?: ShopRole) {
@@ -530,9 +551,11 @@ export function useWorkbench(api: AgentApi) {
     const children = sessions.filter(s => s.shop?.envId === shop.envId && !s.taskParentId)
     const existing = children.find(s => (s.shopRole ?? 'shipper') === (role ?? 'shipper')) || (!role && children[0])
     if (existing) {
-      selectId(existing.id)
+      if (managed.some(s => s.id === existing.id)) openManaged(existing.id)
+      else select(existing.id)
       return
     }
+    focusTask('')
     if (!role && api.shopRoles) throw Error('请在店铺菜单中添加子智能体')
     const owner = managers.find((m) => m.managedShops.includes(shop.envId))
     const session = await api.createSession({
@@ -575,9 +598,7 @@ export function useWorkbench(api: AgentApi) {
     update(id, (rows) => [...rows, { id: messageId, role: 'user', text, attachments, ts: Date.now() }])
     setBusy((old) => ({ ...old, [id]: true }))
     try {
-      const result = attachments.length
-        ? await api.send(id, text, { attachments: attachments.map((file) => file.id) })
-        : await api.send(id, text)
+      const result = await api.send(id, text, { managerId, attachments: attachments.map(file => file.id) })
       assertSuccess(result)
       return true
     } catch (e) {
@@ -591,12 +612,14 @@ export function useWorkbench(api: AgentApi) {
     const id = targetSessionId || selected
     const trimmed = text.trim()
     if (!trimmed || !id) return false
+    if (managerHome && id !== rootId && !managed.some(s => s.id === id)) throw Error('该任务已不属于当前管家')
+    const origin = managerHome && id !== rootId ? rootId : undefined
     if (activeRuns.current.has(id) || busy[id]) {
       const list = pendingReplies.current.get(id) || []
-      if (!list.includes(trimmed)) {
-        list.push(trimmed)
+      if (!list.some(row => row.text === trimmed)) {
+        list.push({text:trimmed,managerId:origin})
         pendingReplies.current.set(id, list)
-        setQueuedReplies(old => ({ ...old, [id]: [...list] }))
+        setQueuedReplies(old => ({ ...old, [id]: list.map(row => row.text) }))
       }
       return true
     }
@@ -606,7 +629,7 @@ export function useWorkbench(api: AgentApi) {
     update(id, (rows) => [...rows, { id: messageId, role: 'user', text: trimmed, ts: Date.now() }])
     setBusy((old) => ({ ...old, [id]: true }))
     try {
-      const result = await api.send(id, trimmed)
+      const result = await api.send(id, trimmed, origin ? { managerId:origin } : undefined)
       assertSuccess(result)
       return true
     } catch (e) {
@@ -752,6 +775,13 @@ export function useWorkbench(api: AgentApi) {
     roles,
     activeRole: active?.shop && roles.find(r => r.id === (active.shopRole ?? 'shipper')),
     activeTaskParent,
+    managerHome,
+    managed,
+    openManaged,
+    rootId,
+    managerPending: pending[rootId] || [],
+    managerWorking: busy[rootId] ?? sessions.find(s => s.id === rootId)?.busy ?? false,
+    needsPermission: (id: string) => !!pending[id]?.length,
     chatUnread,
     queuedReplies: queuedReplies[selected] || [],
     sessionBusy: (s: Session) => busy[s.id] ?? s.busy ?? false,

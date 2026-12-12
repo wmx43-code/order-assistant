@@ -239,7 +239,7 @@ function TaskDispatchCard({
                   type="button"
                   className="order-inline-btn primary"
                   disabled={!live}
-                  onClick={() => live && w.select(live.id)}
+                  onClick={() => live && (w.managerHome ? w.openManaged(live.id) : w.select(live.id))}
                 >
                   进入对话
                   <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />

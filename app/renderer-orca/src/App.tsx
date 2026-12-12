@@ -38,6 +38,7 @@ import {
   SidebarSectionHeader,
 } from './Shell'
 import { Chat } from './Chat'
+import { ManagerTasks } from './ManagerTasks'
 import { SkillList, SkillView, useSkills } from './Skills'
 import { SubAgents, type RoleDialogTarget } from './SubAgents'
 import { roleIcons } from './roles'
@@ -171,11 +172,12 @@ export function App({ api }: { api: AgentApi }) {
   useEffect(() => {
     setMenu('')
     setTab(prev => {
+      if (w.managerHome && w.activeRole?.id === 'shipper') return 'home'
       if (w.activeRole?.id === 'kefu' && prev === 'kefu-settings') return prev
       return w.activeRole?.panel ?? (hasShop ? (api.getOrderStates ? 'orders' : 'files') : 'home')
     })
     if (w.shop) setExpanded(old => ({ ...old, [w.shop!.envId]: true }))
-  }, [w.selected, w.activeRole?.panel, w.activeRole?.id, hasShop])
+  }, [w.selected, w.activeRole?.panel, w.activeRole?.id, hasShop, w.rootId])
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark)
   }, [dark])
@@ -319,7 +321,7 @@ export function App({ api }: { api: AgentApi }) {
                   {managers.map((m) => (
                     <SidebarRow target={{ kind: '管家', id: m.id, name: m.title }}
                       enabled={!!api.managers?.remove} onDelete={setDeleteTarget}
-                      className={`manager-row nav-row ${w.selected === m.id ? 'selected' : ''}`}
+                      className={`manager-row nav-row ${w.rootId === m.id ? 'selected' : ''}`}
                       key={m.id}
                     >
                       <Avatar manager={m} api={api} refresh={w.refresh} report={w.report} />
@@ -418,12 +420,12 @@ export function App({ api }: { api: AgentApi }) {
                             const Icon = roleIcons[role.icon], busy = w.sessionBusy(child)
                             const unread = (child.unread || 0) + (w.chatUnread[child.id] || 0)
                             const taskSubs = (role.id === 'shipper' || role.id === 'kefu')
-                              ? w.sessions.filter(ts => ts.taskParentId === child.id)
+                              ? w.sessions.filter(ts => ts.taskParentId === child.id && ts.shop?.envId === child.shop?.envId && ts.parentId === child.parentId)
                               : []
                             const tasksOpen = taskSubs.length > 0 && taskExpanded[child.id] !== false
                             const isKefuRole = role.id === 'kefu'
                             return <div className="ml-6 border-l border-line pl-1" key={child.id}>
-                              <SidebarRow className={`nav-row shop-row ${w.selected === child.id ? 'selected' : ''}`}
+                              <SidebarRow className={`nav-row shop-row ${w.rootId === child.id ? 'selected' : ''}`}
                                 target={{ kind: '对话', id: child.id, name: `${label(s)}的${role.name}` }}
                                 enabled={!!api.deleteSession && !busy} removeLabel={`移除${role.name}`} onDelete={() => setRoleDialog({ shop: s, remove: child })}>
                                 {taskSubs.length > 0 && (
@@ -457,7 +459,7 @@ export function App({ api }: { api: AgentApi }) {
                                 return (
                                   <div className="ml-5 border-l border-line pl-1" key={ts.id}>
                                     <SidebarRow
-                                      className={`nav-row shop-row task-sub-row ${w.selected === ts.id ? 'selected' : ''}`}
+                                      className={`nav-row shop-row task-sub-row ${w.rootId === ts.id ? 'selected' : ''}`}
                                       target={{ kind: subKind, id: ts.id, name: ts.title || subKind }}
                                       enabled={!!api.deleteSession}
                                       removeLabel={isKefuSub ? '删除会话' : '删除任务'}
@@ -564,7 +566,7 @@ export function App({ api }: { api: AgentApi }) {
               <PanelLeft />
             </IconButton>
             <span className="divider" />
-            <span className="crumb">{w.shop ? '店铺' : w.manager ? '管家' : '会话'}</span>
+            <span className="crumb">{w.manager ? '管家' : w.managerHome?.title || (w.shop ? '店铺' : '会话')}</span>
             <ChevronRight />
             <strong
               onDoubleClick={() => {
@@ -618,6 +620,7 @@ export function App({ api }: { api: AgentApi }) {
               <PanelRightOpen />
             </IconButton>
           </header>
+          {w.managerHome && <ManagerTasks key={w.rootId} w={w} />}
           <Chat w={w} />
         </NativeChatSurface>
         {showSkills && <SkillView skills={skills} toggleSidebar={() => setLeft(!left)} />}
@@ -695,7 +698,7 @@ export function App({ api }: { api: AgentApi }) {
           key={dialog + w.selected}
           kind={dialog}
           w={w}
-          manager={w.manager}
+          manager={w.managerHome}
           close={() => setDialog(undefined)}
         />
       )}

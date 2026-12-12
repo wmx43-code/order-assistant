@@ -111,7 +111,8 @@ export function KefuPanel({ w }: { w: Workbench }) {
     }, `open:${chat.conversationId}`)
     if (data?.sessionId) {
       await w.refresh()
-      w.select(data.sessionId)
+      if (w.managerHome) w.openManaged(data.sessionId)
+      else w.select(data.sessionId)
     }
   }
   const chats = snap.chats || []
@@ -163,7 +164,7 @@ export function KefuPanel({ w }: { w: Workbench }) {
             type="button"
             className="primary inline-flex items-center gap-1"
             disabled={!!busy}
-            onClick={() => existingSub ? w.select(existingSub.id) : void openFullThread(chat)}
+            onClick={() => existingSub ? (w.managerHome ? w.openManaged : w.select)(existingSub.id) : void openFullThread(chat)}
           >
             <ArrowUpRight className="h-3.5 w-3.5" />
             {opening ? '正在导入完整记录…' : existingSub ? '进入子智能体' : '打开完整界面'}

@@ -60,7 +60,7 @@ test('管家派单 IPC', async t => {
     './agent/cli-detect.mjs':cliDetection, './cli-detect.mjs':cliDetection,
     './cli.mjs':{
       async runCli({messages,event,tools,call,signal}) {
-        if (tools.includes('runShopTask')) return managerScript({messages,tools,call});
+        if (tools.includes('runShopTask') || tools.includes('manage_automation')) return managerScript({messages,tools,call});
         const text = messages.at(-1).content;
         if (text.startsWith('成员测试：')) return memberScript({text,tools,call,event,signal});
         if (text === '写待审批文件') return call('pending-write','write_file',{path:'pending.md',content:'test'});
@@ -166,6 +166,33 @@ test('管家派单 IPC', async t => {
     assert.equal((await api.automations.list(manager.id))[0].lastResult.ok,true);
     await api.automations.remove(id);
     assert.deepEqual(await api.automations.list(manager.id),[]);
+  });
+  await t.test('一分钟后只登记一次任务，窗口和对话都能创建，不能在预约轮派单或跨管家回复', async () => {
+    const end=Promise.withResolvers();
+    onEvent=e=>{if(e.sessionId===manager.id && ['done','error'].includes(e.type))end.resolve(e)};
+    managerScript=async ({tools,call,messages})=>{
+      assert.deepEqual(tools,['manage_automation']);
+      assert.match(messages[0].content,/当前已加载 manager-schedule/);
+      const row={action:'create',title:'查单',prompt:'查单',scope:{shops:['North']}};
+      assert.equal((await call('early','runShopTask',{text:'查询'})).ok,false);
+      assert.equal((await call('bad','manage_automation',{...row,schedule:{kind:'interval',everyHours:1}})).ok,false);
+      assert.equal((await call('once','manage_automation',{...row,schedule:{kind:'once',delayMinutes:1}})).ok,true);
+    };
+    const start=Date.now();
+    await api.send(manager.id,'定个计划，一分钟后完成店铺未处理的所有订单');
+    const outcome=await end.promise;
+    assert.equal(outcome.type,'done',outcome.message);
+    const [once]=await api.automations.list(manager.id);
+    assert.ok(once.scheduledAt>=start+60000);
+    await api.automations.remove(once.id);
+    const created=await api.automations.createOnce(manager.id,{at:'2099-03-01T09:00',title:'查看任务',prompt:'查询',scope:{shops:'all'}});
+    assert.equal(created.schedule.kind,'once');
+    await api.automations.remove(created.id);
+    const child=(await api.listSessions()).find(s=>s.shop?.envId==='East' && s.parentId===manager.id);
+    assert.ok(child);
+    await assert.rejects(api.getHistory(child.id,east.id),/不属于/);
+    assert.ok(Array.isArray(await api.getHistory(child.id,manager.id)));
+    await assert.rejects(api.send(child.id,'确认',{managerId:east.id}),/不属于/);
   });
   await t.test('并行调用美术和客服、查看各成员状态和结果、仅打断本管家指定成员', {timeout:10000}, async () => {
     const north = {envId:'North',name:'North'};

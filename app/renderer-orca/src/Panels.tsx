@@ -27,6 +27,7 @@ import {
 } from 'lucide-react'
 import type { Workbench } from './useWorkbench'
 import { usePreference } from './usePreference'
+import { OneTimeTask, scheduleLabel } from './OneTimeTask'
 import type { Automation, FileEntry, Item, Status } from './api'
 import { assertSuccess, errorText, label } from './api'
 import { Avatar, IconButton, ResizableSidebar, RightSidebarPanelCard } from './Shell'
@@ -213,9 +214,9 @@ function Home({ w, manage }: { w: Workbench; manage: () => void }) {
           <button
             className="item"
             key={item.id}
-            disabled={item.childId ? !w.sessions.some(s => s.id === item.childId) : !item.shop}
+            disabled={item.childId ? !w.managed.some(s => s.id === item.childId) : !item.shop}
             onClick={() => {
-              if (item.childId) w.select(item.childId)
+              if (item.childId) w.openManaged(item.childId)
               else if (item.shop) void w.selectShop(item.shop).catch(w.report)
             }}
           >
@@ -224,7 +225,7 @@ function Home({ w, manage }: { w: Workbench; manage: () => void }) {
               {item.title}
               <small>
                 {item.shop && label(item.shop)} · {item.roleName && `${item.roleName} · `}
-                {item.status === 'needs-user' ? '等待处理' : item.status}
+                {item.statusText || ({'needs-user':'等待处理',queued:'排队中',running:'工作中',done:'已完成',failed:'失败'} as Record<string,string>)[item.status] || item.status}
               </small>
             </span>
           </button>
@@ -243,18 +244,14 @@ function Home({ w, manage }: { w: Workbench; manage: () => void }) {
         )}
       </HomeSection>
       <HomeSection name="automations" title="自动化" icon={<CalendarClock />} count={automations.length}>
+        <OneTimeTask w={w} shops={owned} />
         {automations.map((a) => (
           <div className="automation" key={a.id}>
             <strong>{a.title}</strong>
-            <small>
-              {a.schedule?.time ||
-                (a.schedule?.everyHours && `每 ${a.schedule.everyHours} 小时`) ||
-                a.schedule?.kind}{' '}
-              · {a.enabled ? '已启用' : '已暂停'}
-            </small>
+            <small>{scheduleLabel(a)}</small>
             {a.lastResult?.summary && <small>{a.lastResult.summary}</small>}
             <div className="actions">
-              {w.api.automations?.setEnabled && (
+              {w.api.automations?.setEnabled && (a.schedule?.kind !== 'once' || (a.lastRunAt == null && !a.lastResult)) && (
                 <IconButton
                   disabled={!!running}
                   label={a.enabled ? '暂停自动化' : '启用自动化'}
@@ -263,7 +260,7 @@ function Home({ w, manage }: { w: Workbench; manage: () => void }) {
                   {a.enabled ? <ToggleRight /> : <ToggleLeft />}
                 </IconButton>
               )}
-              {w.api.automations?.runNow && (
+              {w.api.automations?.runNow && (a.schedule?.kind !== 'once' || a.lastRunAt == null) && (
                 <IconButton
                   disabled={!!running}
                   label="立即运行"
@@ -286,7 +283,7 @@ function Home({ w, manage }: { w: Workbench; manage: () => void }) {
           </div>
         ))}
         {!automations.length && <p className="empty-small">暂无自动化</p>}
-        {w.api.automations && <p className="hint">新建请在对话里跟管家说。</p>}
+        {w.api.automations && <p className="hint">也可在管家对话里安排一次性或重复任务。</p>}
       </HomeSection>
     </div>
   )
@@ -456,8 +453,9 @@ export function Panels({
     <ResizableSidebar side="right" className="right-panel" data-right-sidebar-open="">
       <div className="panel-bar">
         <div className="tabs" role="tablist" aria-label="侧栏视图">
+          {w.managerHome && !w.manager && <button role="tab" aria-selected={tab==='home'} onClick={()=>setTab('home')}><House />管家</button>}
           {tabs
-            .filter(t => t.id !== 'shop-settings' || w.shop)
+            .filter(t => (t.id !== 'shop-settings' || w.shop) && !(t.id === 'home' && w.managerHome && !w.manager && !w.activeRole && !w.api.getOrderStates))
             .flatMap((t) => {
               if (t.id === 'home' && w.activeRole && w.activeRole.id !== 'shipper') {
                 const primary = { id: w.activeRole.panel as Tab, label: w.activeRole.id === 'kefu' ? '消息' : '设计', icon: roleIcons[w.activeRole.icon] }
@@ -489,7 +487,9 @@ export function Panels({
         </IconButton>
       </div>
       <RightSidebarPanelCard>
-        {tab === 'home' && <Home key={w.selected} w={w} manage={manage} />}
+        {tab === 'home' && <Home key={w.rootId} w={w.managerHome && !w.manager ? {
+          ...w,manager:w.managerHome,working:w.managerWorking,pending:w.managerPending,
+        } : w} manage={manage} />}
         {tab === 'kefu' && w.activeRole?.id === 'kefu' && <KefuPanel key={w.selected} w={w} />}
         {tab === 'kefu-settings' && w.activeRole?.id === 'kefu' && <KefuSettingsPanel key={w.selected} w={w} />}
         {tab === 'meishu' && w.activeRole?.id === 'meishu' && <MeishuPanel key={w.selected} w={w} />}
@@ -504,7 +504,7 @@ export function Panels({
               相关对话
             </h2>
             {chatRows.map((s) => (
-              <button className="panel-row" key={s.id} onClick={() => w.select(s.id)}>
+              <button className="panel-row" key={s.id} onClick={() => w.managerHome ? w.openManaged(s.id === w.rootId ? '' : s.id) : w.select(s.id)}>
                 <CircleDot />
                 <span>{s.title || '未命名对话'}</span>
                 <ChevronRight />

@@ -77,6 +77,7 @@ api.connectors = {
   testApiProvider: payload => ipcRenderer.invoke('agent:testApiProvider', payload),
 };
 api.automations = {
+  createOnce: (managerId,row) => ipcRenderer.invoke('agent:createOneTimeAutomation',managerId,row),
   list: managerId => ipcRenderer.invoke('agent:listAutomations', managerId),
   setEnabled: (id, enabled) => ipcRenderer.invoke('agent:setAutomationEnabled', id, enabled),
   runNow: id => ipcRenderer.invoke('agent:runAutomationNow', id),

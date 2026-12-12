@@ -16,6 +16,56 @@ function fixture(t) {
 const hourly = {action:'create',title:'检查订单',scope:{shops:['North']},schedule:{kind:'interval',everyHours:1},prompt:'查单'};
 const hour = 3600000;
 
+test('一次性预约校验本地日期，暂停再启用保留原定时间，忙碌时延后且重启后不重复',async t=>{
+  const dir=fixture(t);
+  let time=+new Date(2026,11,7,15,30),calls=0,busy=false;
+  const gate=Promise.withResolvers();
+  const deps={now:()=>time,getManager:()=>({role:'manager',managedShops:['North']}),busy:()=>busy,
+    run:async()=>{calls++;await gate.promise;return '已派单'}};
+  const a=automationStore(dir,deps);
+  const once={...hourly,schedule:{kind:'once',delayMinutes:1}};
+  for(const bad of [{at:'2026-12-07T15:30'},{at:'2027-02-29T10:00'},{at:'2026-12-08T25:00'},{delayMinutes:0},{delayMinutes:'1'},{at:'2026-12-08T09:00',delayMinutes:1}]){
+    assert.throws(()=>a.manage('m',{...hourly,schedule:{kind:'once',...bad}}));
+  }
+  assert.equal(nextRunAt({kind:'once',at:'2026-12-08T09:00'},time),+new Date(2026,11,8,9));
+  const {id,scheduledAt}=a.manage('m',once);
+  assert.equal(scheduledAt,time+60000);
+  time+=30000;
+  a.manage('m',{id,action:'disable'});
+  assert.equal(a.manage('m',{id,action:'enable'}).nextRunAt,scheduledAt);
+  const restored=automationStore(dir,deps);
+  await restored.tick();assert.equal(calls,0);
+  time=scheduledAt;busy=true;await restored.tick();assert.equal(calls,0);
+  busy=false;const running=restored.tick();await restored.tick();assert.equal(calls,1);
+  assert.equal(automationStore(dir,deps).manage('m',{action:'list'})[0].enabled,false);
+  gate.resolve();await running;
+  time+=hour;
+  const b=automationStore(dir,deps);await b.tick();
+  assert.equal(calls,1);
+  const [result]=b.manage('m',{action:'list'});
+  assert.deepEqual([result.enabled,result.nextRunAt,result.lastResult.ok],[false,null,true]);
+  await assert.rejects(b.runNow(id),/已.*执行/);
+  assert.throws(()=>b.manage('m',{id,action:'enable'}),/重新设置/);
+  const updated=b.manage('m',{id,action:'update',schedule:once.schedule});
+  assert.equal(updated.nextRunAt,time+60000);
+  await b.runNow(id);time+=hour;await b.tick();assert.equal(calls,2);
+});
+
+test('错过的一次性任务不自动补跑，手动执行仍检查管辖范围且失败不重试',async t=>{
+  const dir=fixture(t),manager={role:'manager',managedShops:['North']};
+  let time=0;
+  const deps={now:()=>time,getManager:()=>manager,run:async()=>assert.fail('不应派单')};
+  const a=automationStore(dir,deps);
+  const {id}=a.manage('m',{...hourly,schedule:{kind:'once',delayMinutes:1}});
+  time=hour;
+  const b=automationStore(dir,deps);
+  await b.tick();
+  assert.match(b.manage('m',{action:'list'})[0].lastResult.summary,/错过/);
+  manager.managedShops=['South'];
+  assert.match((await b.runNow(id)).summary,/范围/);
+  await assert.rejects(b.runNow(id),/已经执行/);
+});
+
 test('当地时间 daily / weekly 遇到当天边界时前进，interval 保留分钟',()=>{
   const at = +new Date(2026,11,7,15,30); // Monday
   assert.equal(nextRunAt({kind:'daily',time:'15:31'},at), at+60000);

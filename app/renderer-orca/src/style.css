@@ -519,6 +519,106 @@ kbd {
 .panel-heading > .icon-button {
   margin-left: auto;
 }
+.manager-tasks {
+  flex: none;
+  padding: 5px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  max-height: 42vh;
+  overflow: auto;
+}
+.managed-nav,
+.managed-nav button,
+.schedule-new,
+.managed-task-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.managed-nav button,
+.schedule-new {
+  border-radius: 6px;
+  min-height: 28px;
+  padding: 3px 6px;
+  color: var(--accent);
+  font-weight: 500;
+}
+.managed-nav svg,
+.managed-task-row svg,
+.schedule-new svg {
+  width: 14px;
+  height: 14px;
+}
+.managed-nav b {
+  background: var(--tint);
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+.managed-nav span,
+.managed-task-row [data-state] {
+  color: var(--muted);
+  font-size: 11px;
+}
+.managed-task-row [data-state='waiting'] {
+  color: var(--accent);
+  font-weight: 600;
+}
+.managed-task-row [data-state='failed'],
+.one-time-task [role='alert'] {
+  color: #cf4940;
+}
+.managed-focus {
+  padding: 2px 6px;
+  overflow-wrap: anywhere;
+}
+.managed-receipt {
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  padding: 10px;
+  font-size: 13px;
+}
+.managed-receipt > strong {
+  display: block;
+  margin: 0 5px 6px;
+  font-weight: 600;
+}
+.managed-task-row {
+  width: 100%;
+  text-align: left;
+  padding: 7px 6px;
+  border-radius: 6px;
+}
+.managed-task-row > span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.manager-tasks input,
+.one-time-task :is(input,textarea,select) {
+  background: var(--background);
+  border: 1px solid var(--line);
+  padding: 6px;
+  border-radius: 6px;
+  min-width: 0;
+  width: 100%;
+  margin: 4px 0;
+}
+.one-time-task, .schedule-new {
+  font-size: 12px;
+}
+.one-time-task label {
+  display: block;
+  margin: 6px 0;
+}
+.one-time-task textarea {
+  resize: vertical;
+  min-height: 66px;
+}
+.panel-scroll .one-time-task button[type='submit'] {
+  background: var(--accent);
+  color: var(--background);
+}
 .transcript {
   min-height: 0;
   flex: 1;
@@ -988,10 +1088,13 @@ kbd {
   align-self: stretch;
   display: flex;
   align-items: stretch;
+  overflow-x: auto;
+  scrollbar-width: thin;
   min-width: 0;
   flex: 1;
 }
 .tabs button {
+  white-space: nowrap;
   position: relative;
   display: flex;
   align-items: center;
@@ -1403,6 +1506,15 @@ kbd {
   max-width: 80vw;
   font-size: 12px;
   z-index: 100;
+}
+@container (max-width: 395px) {
+  .tabs:has(> button:nth-child(6)) svg {
+    display: none;
+  }
+  .tabs:has(> button:nth-child(6)) button {
+    flex: 1 0 auto;
+    padding-inline: 4px;
+  }
 }
 @container (max-width: 265px) {
   .tabs svg {

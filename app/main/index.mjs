@@ -226,6 +226,7 @@ async function spawnShipperTasks({ parentSession, plan, flow, event, models=[] }
             ? `${shopPrefix}${worker.listingLabel}`
             : `${shopPrefix}独立商品`;
       const taskMeta = {
+        ...(flow.taskId && {dispatchId:flow.taskId}),
         workerLabel: worker.workerLabel,
         cliName: worker.cliName,
         listingLabel: scope,
@@ -270,6 +271,7 @@ async function spawnShipperTasks({ parentSession, plan, flow, event, models=[] }
   }
 
   emit(null, { type: 'sessions-changed' });
+  if (parentSession.parentId) itemsChanged(parentSession.parentId);
   const dispatchText = formatBatchDispatchSummary(plan);
   if (dispatchText) {
     event({ type: 'text-delta', text: `${dispatchText}\n\n已为每个任务在发货员下方创建独立子智能体，你可以随时点开任意子智能体单独沟通、确认或下载，彼此互不影响。\n\n` });
@@ -446,7 +448,7 @@ function beginTurn(id, text, parentSignal, readOnly = false, context = {}) {
             s.taskMeta = { ...(s.taskMeta || {}), ...deriveTaskStatus(s, terminal), updatedAt: Date.now() };
           }
           store.save(s);
-          if (s.parentId && !s.taskParentId) dispatcher.finishChildTurn(s);
+          if (s.parentId) dispatcher.finishChildTurn(s);
         }
       }
       catch (err) { terminal = {type:'error',message:`保存会话失败：${err.message}`}; }
@@ -461,6 +463,7 @@ function beginTurn(id, text, parentSignal, readOnly = false, context = {}) {
   })();
 }
 async function send(id, text, options = {}) {
+  if (options.managerId !== undefined) dispatcher.assertTarget(options.managerId,id);
   const ids = options.attachments === undefined ? [] : options.attachments;
   if (Array.isArray(ids) && !ids.length) {
     void beginTurn(id,text).catch(()=>{});
@@ -468,6 +471,7 @@ async function send(id, text, options = {}) {
   }
   try {
     const files = await attachments.resolveAll(ids);
+    if (options.managerId !== undefined) dispatcher.assertTarget(options.managerId,id);
     const {promise,resolve} = Promise.withResolvers();
     const turn = beginTurn(id,text,undefined,false,{attachments:files,onAccepted:resolve});
     await Promise.race([promise,turn]);
@@ -505,7 +509,8 @@ function legacyImageBytes(url) {
   if (!prefix || url.length > Math.ceil(maxFileSize / 3) * 4 + prefix[0].length) return null;
   return Buffer.from(url.slice(prefix[0].length),'base64');
 }
-async function historyWithImagePreviews(id) {
+async function historyWithImagePreviews(id,managerId) {
+  if (managerId !== undefined) dispatcher.assertTarget(managerId,id);
   const session = store.get(id);
   const envId = session.shop?.envId || '';
   const kefuConvId = session.taskMeta?.kind === 'kefu-thread' ? session.taskMeta.conversationId : '';
@@ -581,12 +586,15 @@ const methods = {
         if(s.effort && !effortFor(models.find(m=>m.id===modelId),s.effort)) delete s.effort;
         store.save(s);
       }
-      return {id:s.id,title:s.title,modelId:s.modelId,createdAt:s.createdAt,busy,...(s.effort && {effort:s.effort}),...sessionBinding(s)};
+      return {id:s.id,title:s.title,modelId:s.modelId,createdAt:s.createdAt,busy,...(s.effort && {effort:s.effort}),...sessionBinding(s),
+        ...(s.shop && s.parentId && {managerState:dispatcher.taskState(s)})};
     }).sort((a,b)=>b.createdAt-a.createdAt);
   },
   listManagers: () => store.listManagers(),
   managerItems: id=>dispatcher.items(id),
   listAutomations: id=>automations.manage(id,{action:'list'}),
+  createOneTimeAutomation:(managerId,row)=>automations.manage(managerId,{action:'create',title:row.title,prompt:row.prompt,
+    scope:row.scope,schedule:{kind:'once',at:row.at}}),
   setAutomationEnabled(id,enabled) {
     if (typeof enabled !== 'boolean') throw Error('无效的启用状态');
     return automations.manage(automations.owner(id),{action:enabled ? 'enable' : 'disable',id});

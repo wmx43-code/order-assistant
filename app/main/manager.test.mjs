@@ -54,6 +54,38 @@ test('成员状态读到旧会话的最近回复，已移除的成员不会被�
   assert.deepEqual(dispatcher.members(manager.id).map(row=>row.childId),[support.id]);
 });
 
+test('管家按当前归属读取任务子会话的订单状态，派单回执不混入其他批次或店铺', async t => {
+  const store=openStore(fixture(t));
+  const manager=store.createManager({managedShops:[shop.envId]});
+  const other=store.createManager({managedShops:['other']});
+  const parent=store.createSession({shop,shopRole:'shipper'});
+  const create=(dispatchId,orderId)=>store.createTaskSession({parentSession:parent,title:'#'+orderId,
+    taskMeta:{dispatchId,orderIds:[orderId],workerLabel:'子助理',status:'waiting',statusText:'待保存 JPG'}});
+  const old=create('old','12345');
+  let current;
+  const router=shopDispatcher({store,emit:()=>{},runChild:async (id,text,signal,ro,context)=>{
+    current=create(context.taskId,'12346');
+    current.orderAction={stage:'samples',orders:[{orderId:'12346',status:'ready',proofs:[{secret:'do-not-copy'}]}]};
+    return '{"kind":"task-dispatch"}';
+  }});
+  const receipt=await router.dispatch({managerId:manager.id,shop,text:'准备订单'});
+  assert.deepEqual(receipt.tasks.map(s=>s.sessionId),[current.id]);
+  assert.match(receipt.summary,/已分配 1 个任务/);
+  const [member]=router.members(manager.id);
+  assert.equal(member.status,'needs-user');
+  assert.deepEqual(member.tasks.map(s=>s.sessionId),[old.id,current.id]);
+  assert.equal(member.tasks[1].orders[0].status,'ready');
+  assert.doesNotMatch(JSON.stringify(member),/do-not-copy/);
+  assert.deepEqual(new Set(router.items(manager.id).map(s=>s.childId)),new Set([current.id,old.id]));
+  assert.doesNotThrow(()=>router.assertTarget(manager.id,current.id));
+  assert.throws(()=>router.assertTarget(other.id,current.id),/不属于/);
+  router.permissionState(current.id,true,'permission');
+  assert.equal(router.members(manager.id)[0].tasks[1].statusText,'等待授权');
+  current.taskParentId='missing';
+  assert.throws(()=>router.assertTarget(manager.id,current.id),/不属于/);
+  assert.deepEqual(router.members(manager.id)[0].tasks.map(s=>s.sessionId),[old.id]);
+});
+
 test('旧会话可读取，打开会话库保持原有文件内容', t => {
   const dir = fixture(t);
   const legacy = {id:randomUUID(), modelId:'auto', history:[{role:'user',text:'旧消息'}]};

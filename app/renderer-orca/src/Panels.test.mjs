@@ -5,7 +5,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 
-test('主页三个分区默认展开，独立恢复折叠状态，保留计数和店铺管理入口', async t => {
+test('管家主页保留折叠偏好、计数和店铺管理，兼容旧派单回执并显示任务及定时状态', async t => {
   const vite = await createServer({
     root: fileURLToPath(new URL('../', import.meta.url)),
     configFile: false,
@@ -40,4 +40,24 @@ test('主页三个分区默认展开，独立恢复折叠状态，保留计数�
   const restored = render()
   assert.deepEqual(restored.map(x => x.open), [false, true, false])
   assert.match(restored[0].section, /<\/button><button[^>]*aria-label="管理负责的店铺".*<\/h3>/)
+  const { ManagerReceipt, ManagerTasks } = await vite.ssrLoadModule('/src/ManagerTasks.tsx')
+  const shop = {envId:'a',displayName:'演示店'}
+  const member = {id:'worker',shop,shopRole:'shipper',title:'发货员'}
+  const task = {...member,id:'task',taskParentId:member.id,taskMeta:{orderIds:['9000100001'],status:'waiting',statusText:'待保存 JPG'}}
+  const context = {...w, managed:[member,task], roles:[], shops:[shop], needsPermission:()=>false, sessionBusy:()=>false}
+  const payload = {kind:'task-dispatch',parentSessionId:'worker',tasks:[{sessionId:'task'},{sessionId:'outside'}]}
+  for (const receipt of [{summary:JSON.stringify(payload)}, {tasks:payload.tasks}]) {
+    const card = renderToStaticMarkup(createElement(ManagerReceipt,{w:context,receipt:{childId:'worker',...receipt}}))
+    assert.match(card,/演示店 · 发货员/)
+    assert.match(card,/#9000100001/)
+    assert.match(card,/待保存 JPG/)
+    assert.doesNotMatch(card,/task-dispatch|outside/)
+  }
+  const nav = renderToStaticMarkup(createElement(ManagerTasks,{w:{...context,selected:'task'}}))
+  assert.match(nav,/返回管家/)
+  assert.match(nav,/1 待处理/)
+  const {scheduleLabel} = await vite.ssrLoadModule('/src/OneTimeTask.tsx')
+  const timer = {schedule:{kind:'once'},scheduledAt:Date.now(),enabled:true}
+  assert.match(scheduleLabel(timer),/一次性.*待执行/)
+  assert.match(scheduleLabel({...timer,enabled:false,lastRunAt:Date.now(),lastResult:{ok:true}}),/已执行/)
 })

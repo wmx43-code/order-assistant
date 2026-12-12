@@ -2,7 +2,6 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
-  ArrowUpRight,
   Brain,
   Check,
   ChevronDown,
@@ -20,6 +19,7 @@ import './markdown.js'
 import { NativeChatComposerPrimaryButton, Popover, IconButton } from './Shell'
 import type { ChatLine, Workbench } from './useWorkbench'
 import { approval, BatchChecks, ImageDialog, RichCard } from './Cards'
+import { ManagerReceipt } from './ManagerTasks'
 import type { CardRenderers, ImagePreview } from './Cards'
 import { groupChatTurns } from './chatGroups'
 import { ActivityTurnView, OrderTurnView } from './ChatActivity'
@@ -262,18 +262,7 @@ export function Chat({ w }: { w: Workbench }) {
                       </div>
                     )}
                     {row.shopReceipt ? (
-                      <button
-                        className="receipt"
-                        disabled={!!row.shopReceipt.childId && !w.sessions.some(s => s.id === row.shopReceipt?.childId)}
-                        onClick={() => {
-                          if (row.shopReceipt?.childId) w.select(row.shopReceipt.childId)
-                          else if (row.shopReceipt?.shop) void w.selectShop(row.shopReceipt.shop).catch(w.report)
-                        }}
-                      >
-                        <Store />
-                        {row.text || row.shopReceipt.summary || row.shopReceipt.error}
-                        <ArrowUpRight />
-                      </button>
+                      <ManagerReceipt w={w} receipt={row.shopReceipt} text={row.text} />
                     ) : (
                       <>
                         {row.text && <Markdown text={row.text} />}

@@ -7,13 +7,36 @@ export const manageAutomationTool = {
   inputSchema:{type:'object',required:['action'],additionalProperties:false,properties:{
     action:{type:'string',enum:['create','update','delete','list','enable','disable']}, id:{type:'string'},
     title:{type:'string'}, prompt:{type:'string'}, enabled:{type:'boolean'},
-    schedule:{type:'object',required:['kind'],properties:{kind:{enum:['daily','weekly','interval']},time:{type:'string',description:'本地时间 HH:MM'},days:{type:'array',items:{type:'integer',minimum:1,maximum:7},description:'1 为周一，7 为周日'},everyHours:{type:'number'}}},
+    schedule:{type:'object',required:['kind'],properties:{
+      kind:{type:'string',enum:['once','daily','weekly','interval'],description:'只执行一次用 once，只有明确要求重复才使用其他类型'},
+      at:{type:'string',description:'once 指定本地时间 YYYY-MM-DDTHH:mm，与 delayMinutes 二选一'},
+      delayMinutes:{type:'number',exclusiveMinimum:0,description:'once 从现在起延迟的分钟数，例如一分钟后填 1'},
+      time:{type:'string',description:'本地时间 HH:MM'},days:{type:'array',items:{type:'integer',minimum:1,maximum:7},description:'1 为周一，7 为周日'},everyHours:{type:'number'}}},
     scope:{type:'object',required:['shops'],properties:{shops:{oneOf:[{const:'all'},{type:'array',items:{type:'string'}}],description:'all 表示本管家的全部店，也可指定本管家店铺的 envId 数组'}}}
   }}
 };
 
 export function nextRunAt(schedule, after) {
   const {kind,time,days,everyHours} = schedule || {};
+  if (kind === 'once') {
+    const {at,delayMinutes} = schedule;
+    if ((at === undefined) === (delayMinutes === undefined)) throw Error('一次性任务请指定执行日期时间或延迟分钟数');
+    let target;
+    if (at !== undefined) {
+      const parts = typeof at === 'string' && /^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d))?$/.exec(at);
+      if (!parts) throw Error('请填写本地日期和时间 YYYY-MM-DDTHH:mm');
+      const [,year,month,day,hour,minute,second] = parts.map(Number);
+      const date = new Date(year,month-1,day,hour,minute,second || 0);
+      if (date.getFullYear()!==year || date.getMonth()!==month-1 || date.getDate()!==day ||
+          date.getHours()!==hour || date.getMinutes()!==minute || date.getSeconds()!==(second || 0)) throw Error('本地日期或时间无效');
+      target = +date;
+    } else {
+      if (typeof delayMinutes !== 'number') throw Error('请输入有效的延迟分钟数');
+      target = after + Math.round(delayMinutes * 60000);
+    }
+    if (!Number.isFinite(new Date(target).getTime()) || target <= after) throw Error('一次性任务必须指定未来的执行时间');
+    return target;
+  }
   if (kind === 'interval') {
     const ms = everyHours * 3600000;
     if (typeof everyHours !== 'number' || !Number.isSafeInteger(ms) || ms < 1 || !Number.isFinite(new Date(after + ms).getTime())) throw Error('请输入有效的间隔小时数');
@@ -58,6 +81,11 @@ export function automationStore(dir,{getManager,run,changed = ()=>{},busy = ()=>
     return row;
   }
   function replace(row) { save(rows.map(r=>r.id === row.id ? row : r),row.managerId); return structuredClone(row); }
+  function resumeAt(row) {
+    if (row.schedule.kind !== 'once') return nextRunAt(row.schedule,now());
+    if (row.lastRunAt != null || !(row.scheduledAt > now())) throw Error('请重新设置未来的执行时间');
+    return row.scheduledAt;
+  }
   function manage(managerId,args) {
     manager(managerId);
     const {action,id} = args;
@@ -69,7 +97,7 @@ export function automationStore(dir,{getManager,run,changed = ()=>{},busy = ()=>
       const enabled = action === 'enable';
       if (enabled === old.enabled) return structuredClone(old);
       if (enabled) shopsFor(managerId,old.scope);
-      return replace({...old,enabled,nextRunAt:enabled ? nextRunAt(old.schedule,now()) : null});
+      return replace({...old,enabled,nextRunAt:enabled ? resumeAt(old) : null});
     }
     if (!create && action !== 'update') throw Error('无效的自动化操作');
     const row = {...old};
@@ -80,18 +108,31 @@ export function automationStore(dir,{getManager,run,changed = ()=>{},busy = ()=>
     }
     if (typeof row.enabled !== 'boolean') throw Error('无效的启用状态');
     shopsFor(managerId,row.scope);
-    const next = nextRunAt(row.schedule,now());
-    if (create || args.schedule || row.enabled !== old.enabled) row.nextRunAt = row.enabled ? next : null;
+    if (create || Object.hasOwn(args,'schedule')) {
+      const next = nextRunAt(row.schedule,now());
+      if (row.schedule.kind === 'once') {
+        row.scheduledAt = next;
+        row.lastRunAt = row.lastResult = null;
+        if (!Object.hasOwn(args,'enabled')) row.enabled = true;
+      } else delete row.scheduledAt;
+      row.nextRunAt = row.enabled ? next : null;
+    } else if (row.enabled !== old.enabled) {
+      row.nextRunAt = row.enabled ? resumeAt(row) : null;
+    }
     if (!create) return replace(row);
     save([...rows,row],managerId); return structuredClone(row);
   }
   async function runNow(id) {
     const row = find(id);
     if (active.has(id) || busy(row.managerId)) throw Error('该管家已有任务在执行');
+    const once = row.schedule.kind === 'once';
+    if (once && row.lastRunAt != null) throw Error('一次性任务已经执行过，请重新设置时间');
     active.add(id);
     try {
       const at = now();
-      replace({...row,lastRunAt:at,lastResult:null,nextRunAt:row.enabled ? nextRunAt(row.schedule,at) : null});
+      // Claim the single run on disk before starting any shop work.
+      replace({...row,lastRunAt:at,lastResult:null,enabled:!once && row.enabled,
+        nextRunAt:!once && row.enabled ? nextRunAt(row.schedule,at) : null});
       let result;
       try {
         const shops = shopsFor(row.managerId,row.scope);
@@ -99,8 +140,8 @@ export function automationStore(dir,{getManager,run,changed = ()=>{},busy = ()=>
         result = {ok:true,summary:await run(structuredClone(row),shops)};
       } catch (e) { result = {ok:false,summary:e.message}; }
       const current = rows.find(r=>r.id === id);
-      if (current) {
-        const next = current.enabled && current.nextRunAt <= now() ? nextRunAt(current.schedule,now()) : current.nextRunAt;
+      if (current && current.lastRunAt === at) {
+        const next = current.enabled && current.schedule.kind !== 'once' && current.nextRunAt <= now() ? nextRunAt(current.schedule,now()) : current.nextRunAt;
         replace({...current,nextRunAt:next,lastResult:result});
       }
       return result;
@@ -114,6 +155,11 @@ export function automationStore(dir,{getManager,run,changed = ()=>{},busy = ()=>
   }
   const restored = rows.flatMap(r=>{
     if (getManager(r.managerId)?.role !== 'manager') return [];
+    if (r.schedule.kind === 'once') {
+      if (r.lastRunAt != null && !r.lastResult) return [{...r,enabled:false,nextRunAt:null,lastResult:{ok:false,summary:'上次运行中断，请核对进度，未自动重试'}}];
+      if (r.enabled && r.nextRunAt <= now()) return [{...r,enabled:false,nextRunAt:null,lastResult:{ok:false,summary:'已错过执行时间，未执行，可手动运行'}}];
+      return [r];
+    }
     return [r.enabled && r.nextRunAt <= now() ? {...r,nextRunAt:nextRunAt(r.schedule,now())} : r];
   });
   if (restored.length !== rows.length || restored.some((r,i)=>r !== rows[i])) save(restored);

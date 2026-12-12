@@ -43,6 +43,7 @@ export type Session = {
   parentId?: string
   taskParentId?: string | null
   taskMeta?: TaskMeta | null
+  managerState?: { status: string; statusText: string; orders: { orderId: string; status?: string; stage?: string; error?: string }[] }
   modelId?: string
   effort?: string
   busy?: boolean
@@ -110,7 +111,7 @@ export type Message = {
   kefuMessage?: KefuHistoryMessage
   toolCalls?: { id: string; name: string; args?: unknown }[]
   toolResult?: { name?: string; ok?: boolean; error?: string; data?: unknown; callId?: string }
-  shopReceipt?: { childId?: string; shop?: Shop; ok?: boolean; summary?: string; error?: string }
+  shopReceipt?: { childId?: string; shop?: Shop; ok?: boolean; summary?: string; error?: string; tasks?: {sessionId:string}[] }
 }
 export type ReviewPick = { sku: string; quantity: number }
 export type ReviewCandidate = {
@@ -261,6 +262,7 @@ export type Status = {
 }
 export type Item = {
   id: string
+  statusText?: string
   childId?: string
   roleName?: string
   shop?: Shop
@@ -272,8 +274,10 @@ export type Automation = {
   id: string
   title: string
   enabled: boolean
-  schedule?: { kind?: string; time?: string; everyHours?: number }
-  nextRunAt?: string | number
+  schedule?: { kind?: string; time?: string; everyHours?: number; at?: string; delayMinutes?: number }
+  scheduledAt?: number
+  lastRunAt?: number | null
+  nextRunAt?: string | number | null
   lastResult?: { ok?: boolean; summary?: string }
 }
 export type OrderScope = { sessionId: string; envId: string }
@@ -460,6 +464,7 @@ export type AgentApi = {
 
   manager?: { items(id: string): Promise<Item[]>; onItemsChanged?(fn: () => void): () => void }
   automations?: {
+    createOnce?(managerId: string, row: { title: string; prompt: string; at: string; scope: { shops: 'all' | string[] } }): Promise<Automation>
     list(id: string): Promise<Automation[]>
     setEnabled?(id: string, enabled: boolean): Promise<Result | void>
     runNow?(id: string): Promise<Result | void>
@@ -517,13 +522,13 @@ export type AgentApi = {
   listModels(): Promise<Model[]>
   getSettings(): Promise<Settings>
   saveSettings(settings: Settings): Promise<Settings>
-  getHistory(id: string): Promise<Message[]>
+  getHistory(id: string, managerId?: string): Promise<Message[]>
   generatedImageAction?(sessionId: string, callId: string, action: 'preview' | 'open' | 'reveal'): Promise<string | void>
   etsyListingVerification?(sessionId: string, verificationId: string, action: 'open' | 'retry'): Promise<void>
   setSessionModel(id: string, model: string): Promise<void>
   setSessionEffort?(id: string, effort: string): Promise<unknown>
   attachments?: AttachmentApi
-  send(id: string, text: string, options?: { attachments: string[] }): Promise<Result | void>
+  send(id: string, text: string, options?: { attachments?: string[]; managerId?: string }): Promise<Result | void>
   stop(id: string): Promise<void>
   getStatus(): Promise<Status>
   listWorkspace(path?: string): Promise<FileEntry[]>
