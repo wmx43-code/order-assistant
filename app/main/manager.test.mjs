@@ -122,6 +122,36 @@ test('管家只结束所选子任务，整组停止可释放旧待确认批次�
   assert.equal(calls,1);
 });
 
+test('旧版明确取消的批次在加载时移出待办，不重写历史或修改已保存的订单', t=>{
+  const dir=fixture(t), store=openStore(dir);
+  const manager=store.createManager({managedShops:[shop.envId]});
+  const parent=store.createSession({shop,shopRole:'shipper'});
+  const make=(reply,ack)=>{
+    const task=store.createTaskSession({parentSession:parent,title:'出图',modelId:'auto',
+      taskMeta:{orderIds:['11111','22222'],status:'waiting',statusText:'待确认发货'}});
+    task.orderAction={kind:'batch',action:'ship',stage:'done',askedIn:'ask',
+      orders:['11111','22222'].map(orderId=>({orderId,status:'saved',files:[orderId+'.jpg']}))};
+    task.history=[{role:'user',id:'ask',text:'保存 JPG'},{role:'assistant',text:'是否申请运单号？'},
+      {role:'user',id:'next',text:reply},{role:'assistant',text:ack,ts:1234}];
+    store.save(task);
+    return task;
+  };
+  const canceled=make('取消','已停止本批次操作。');
+  const live=make('取消是什么意思','已停止本批次操作。');
+  const unrelated=make('取消','未能停止');
+  const file=path.join(dir,'sessions',canceled.id+'.json'),before=readFileSync(file);
+  const reopened=openStore(dir), current=reopened.get(canceled.id);
+  const dispatcher=shopDispatcher({store:reopened,emit:()=>{}});
+  assert.equal(dispatcher.taskState(current).statusText,'已停止');
+  assert.equal(dispatcher.canStop(current),false);
+  assert.equal(current.taskMeta.status,'done');
+  assert.deepEqual(current.orderAction.orders,canceled.orderAction.orders);
+  assert.equal(current.orderAction.stoppedAt,1234);
+  assert.deepEqual(readFileSync(file),before);
+  assert.equal(dispatcher.members(manager.id)[0].tasks.filter(t=>t.status==='waiting').length,2);
+  for(const s of [live,unrelated])assert.equal(reopened.get(s.id).orderAction.stoppedAt,undefined);
+});
+
 test('旧会话可读取，打开会话库保持原有文件内容', t => {
   const dir = fixture(t);
   const legacy = {id:randomUUID(), modelId:'auto', history:[{role:'user',text:'旧消息'}]};

@@ -597,6 +597,22 @@ test('管家派单 IPC', async t => {
       assert.deepEqual(retried,['10002']);
       assert.equal((await api.manager.inbox(owner.id))[0].statusText,'待保存 JPG');
     } finally {off();}
+    const canceled=Promise.withResolvers();
+    const removeListener=api.onEvent(e=>{
+      if(e.sessionId===childId && ['done','error'].includes(e.type))canceled.resolve(e);
+    });
+    try {
+      prepareBatch=async()=>assert.fail('取消不能执行出图或提交操作');
+      await api.send(childId,'取消',{managerId:owner.id});
+      assert.equal((await canceled.promise).type,'done');
+      const stopped=(await children()).find(s=>s.id===childId);
+      assert.equal(stopped.taskMeta.status,'done');
+      assert.equal(stopped.managerState.statusText,'已停止');
+      assert.equal(stopped.managerState.canStop,false);
+      assert.ok(stopped.orderReview.stopped);
+      assert.equal((await api.manager.inbox(owner.id)).length,0);
+      assert.ok(openStore(dir).get(childId).orderAction.stoppedAt);
+    } finally {removeListener();}
     await api.automations.remove(daily.id);
   });
 });

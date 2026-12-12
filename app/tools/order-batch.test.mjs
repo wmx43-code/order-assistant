@@ -109,6 +109,40 @@ test('网络和未加载异常各自动重试一次，持久故障不提示补�
   }
 });
 
+test('Canva 网格补读后仍不完整时只提示重读，点击后可续做',async()=>{
+  const batch=shipBatch(['51006']),events=[];
+  installShipMocks([]);
+  const step=globalThis.batchStep;
+  globalThis.batchStep=async()=>{
+    const cause=Object.assign(Error('Canva 页面网格只加载了 31 / 35 页'),{code:'CANVA_GRID_INCOMPLETE',canvaReadRetried:true});
+    throw Error('《测试设计》'+cause.message,{cause});
+  };
+  const history=[{role:'user',id:'start',text:'开始批量出图，订单 51006。'}];
+  await runShip(batch,history,events);
+  const text=events.map(e=>e.text).join('');
+  assert.match(text,/素材加载待重试.*测试设计.*31 \/ 35/);
+  assert.doesNotMatch(text,/失败|成功 0|待补素材/);
+  assert.equal(batch.orders[0].status,'canva-retry');
+  globalThis.batchStep=step;
+  await runShip(batch,[...history,{role:'user',id:'retry',text:'#51006 重新出图'}],events);
+  assert.equal(batch.orders[0].status,'ready');
+});
+
+test('本批次已保存两单，取消会结束流程且不申请运单号',async()=>{
+  const batch=shipBatch(['51007','51008']);
+  batch.stage='final';
+  batch.askedIn='before';
+  for(const o of batch.orders){o.status='saved';o.files=['saved.jpg'];}
+  const original=structuredClone(batch.orders);
+  const events=[],history=[{role:'user',id:'cancel',text:'取消'}];
+  await runShip(batch,history,events);
+  assert.equal(batch.stage,'done');
+  assert.ok(batch.stoppedAt && !batch.askedIn);
+  await runShip(batch,[...history,{role:'user',id:'later',text:'都申请'}],events);
+  assert.deepEqual(batch.orders,original);
+  assert.match(events.at(-1).text,/已停止本批次/);
+});
+
 test('单独缺图案时不报失败或零成功，画布创建结果不明确时不重放',async()=>{
   for(const uncertain of [false,true]){
     const batch=shipBatch(['51004']),events=[];

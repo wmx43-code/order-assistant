@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isOrderStop, stopOrderFlow } from './order-stop.mjs';
 import { ArtworkListingError } from '../../lib/order-artwork.mjs';
 import { clearCanvaPageIndexCache, reviewedProductExample } from '../../lib/canva-editor.mjs';
 import { isCurrentShopArtwork } from '../../lib/canva-layout.mjs';
@@ -52,7 +53,7 @@ export function batchFailedRetryIds(batch,msg) {
   const text=msg.text.normalize('NFKC').trim();
   const isRetryCmd=/(?:重新出图|已补上?(?:样式|素材)?[,，\s]*重(?:试|新出图)|开始批量出图[,，\s]*订单)/u.test(text);
   if (!isRetryCmd) return [];
-  const failedIds=new Set((batch.orders||[]).filter(o=>['failed','missing-material'].includes(o.status)).map(o=>o.orderId));
+  const failedIds=new Set((batch.orders||[]).filter(o=>['failed','missing-material','canva-retry'].includes(o.status)).map(o=>o.orderId));
   if (!failedIds.size) return [];
   const mentioned=[...text.matchAll(/\b(\d{5,30})\b/g)].map(m=>m[1]);
   const matched=[...new Set(mentioned.filter(id=>failedIds.has(id)))];
@@ -208,7 +209,9 @@ async function renderItem(flow,history,workspace,signal,match,event,revision,rev
 function failureSummary(orders) {
   const failed=orders.filter(o=>o.status==='failed');
   const missing=orders.filter(o=>o.status==='missing-material');
+  const unread=orders.filter(o=>o.status==='canva-retry');
   return [
+    unread.length?`素材加载待重试 ${unread.length} 单（${idList(unread)}）。`:'',
     missing.length?`待补素材 ${missing.length} 单（${idList(missing)}），请补齐后在对应订单上重试。`:'',
     failed.length?`失败 ${failed.length} 单（${failed.map(o=>`#${o.orderId} ${o.error}`).join('；')}）。`:'',
   ].filter(Boolean).join('\n\n');
@@ -221,8 +224,9 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
   const say=text=>event({type:'text-delta',text});
   const {orders,action}=batch;
   const ship=action==='ship';
-  if(/^(?:取消|停止|算了)[。！! ]*$/u.test(msg.text.trim())){
-    batch.stage='done';return say('已停止本批次操作。');
+  if(batch.stoppedAt)return say('已停止本批次操作。');
+  if(isOrderStop(msg)){
+    stopOrderFlow(batch);return say('已停止本批次操作。');
   }
   const ask=(stage,text)=>{
     const pending=pendingInscriptions(batch);
@@ -247,6 +251,12 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
         order.status='listing-retry';
         order.error=error.message;
         say(`#${order.orderId} ${order.error}\n\n`);
+        return;
+      }
+      if(ship && findCanvaCause(error,e=>e.code==='CANVA_GRID_INCOMPLETE')){
+        order.status='canva-retry';
+        order.error=error.message;
+        say(`#${order.orderId} 素材加载待重试：${order.error}。请稍后点击「重新读取素材」。\n\n`);
         return;
       }
       const missing=ship && missingCanvaCause(error);
@@ -351,7 +361,10 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
           const stageName=stages[order.stage]||'生成预览';
           const retryable=tries<1 && !findCanvaCause(error,e=>e.canvaReadRetried || e.code==='CANVA_CREATION_UNCERTAIN') &&
             (isCanvaLoadError(error)||/透明背景/.test(error.message));
-          if(!retryable)throw Error(`${stageName}失败（第 ${order.index+1} 件）：${error.message}`);
+          if(!retryable){
+            if(findCanvaCause(error,e=>e.code==='CANVA_GRID_INCOMPLETE'))throw error;
+            throw Error(`${stageName}失败（第 ${order.index+1} 件）：${error.message}`,{cause:error});
+          }
           say(`#${order.orderId} 第 ${order.index+1} 件在「${stageName}」遇到瞬时异常（${error.message}），重试一次。\n\n`);
         }
       }
@@ -410,7 +423,7 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
     }
     const question=shipmentQuestion();
     if(question)return ask('final',[failureSummary(orders),question].filter(Boolean).join('\n\n'));
-    return ask('done',orders.some(o=>['artwork-process','inscription','listing-retry','missing-material'].includes(o.status)) ? failureSummary(orders) : `成功 0 单。${failureSummary(orders)}`);
+    return ask('done',orders.some(o=>['artwork-process','inscription','listing-retry','missing-material','canva-retry'].includes(o.status)) ? failureSummary(orders) : `成功 0 单。${failureSummary(orders)}`);
   }
   if(!canInterpretOrderReply(batch,msg,history))return;
   const retrySave=retryableJpgOrder(batch,msg);
@@ -423,11 +436,11 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
     ? (retryOrderIds?.length ? retryOrderIds : batchFailedRetryIds(batch, msg))
     : [];
   if (retryFailed.length) {
-    const targets = orders.filter(o => ['failed','missing-material'].includes(o.status) && retryFailed.includes(o.orderId));
+    const targets = orders.filter(o => ['failed','missing-material','canva-retry'].includes(o.status) && retryFailed.includes(o.orderId));
     if (targets.length) {
       for (const order of targets) {
         const previous={...order};
-        if(order.status==='missing-material'){
+        if(['missing-material','canva-retry'].includes(order.status)){
           clearCanvaPageIndexCache(order.projectCards || []);
           delete order.preview;
           delete order.selectedTemplate;

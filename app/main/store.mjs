@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { sessionModelId } from './models.mjs';
+import { restoreOrderStop } from '../tools/order-stop.mjs';
 import { defaultWorkspace, ensureWorkspace } from './workspace.mjs';
 import { validatePermissions } from './permissions.mjs';
 import { readAvatarDataUrl, removeAvatarFile } from './avatars.mjs';
@@ -65,6 +66,7 @@ export function openStore(dir, {lookupShop = () => null} = {}) {
       delete session.cliSession;
       writeJson(sessionPath, session);
     }
+    restoreOrderStop(session);
     sessions.set(session.id, session);
   }
   const get = id => { const s = sessions.get(id); if (!s) throw Error('会话不存在'); return s; };

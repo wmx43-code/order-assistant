@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { findCachedShop } from '../shops/cache.mjs';
 import { resolveShopRole, roleCatalog } from './shop-roles.mjs';
 import { isArtTask } from './automations.mjs';
+import { stopOrderFlow } from '../tools/order-stop.mjs';
 
 export const shopAliasInstruction = 'displayName 是带编号的店小秘显示名，name 是 Etsy 店名，envId 是 AdsPower 环境 ID。三者指向同一家店。用户使用任一完整名称或环境 ID 时都按本店处理，向用户回复时优先使用显示名。';
 
@@ -113,7 +114,7 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
     if (hasReviewCard(s.id)) return state('waiting','待确认审核');
     if (forSession(s.id).some(task=>task.item.status==='queued')) return state('queued','排队中');
     if (flow?.stoppedAt || s.lastTurn?.error==='已停止' && !waitingForUser(s)) return state('done','已停止');
-    if (needsMaterial(flow)) return state('waiting','待补素材');
+    if (needsMaterial(flow)) return state('waiting',orders.some(o=>o.status==='canva-retry')?'素材加载待重试':'待补素材');
     if (meta?.status === 'queued') return state('queued',meta.statusText || '排队中');
     if (meta?.status === 'failed') return state('failed',meta.statusText || '失败');
     if (meta?.status === 'waiting') return state('waiting',meta.statusText || '待确认');
@@ -134,7 +135,7 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
       ...(s.lastTurn && {lastResult:{summary:String(s.lastTurn.summary || '').slice(-600),error:s.lastTurn.error}})};
   }
   function needsMaterial(flow) {
-    return !flow?.stoppedAt && flow?.orders?.some(o=>o.status==='missing-material');
+    return !flow?.stoppedAt && flow?.orders?.some(o=>['missing-material','canva-retry'].includes(o.status));
   }
   function waitingForUser(child) {
     return (child.orderAction && child.orderAction.stage !== 'done') || needsMaterial(child.orderAction) || hasReviewCard(child.id) ||
@@ -203,6 +204,7 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
         const remaining = new Set(ids);
         for (const s of store.sessions.values()) {
           if (s.taskParentId !== child.id || !owns(manager,s) || s.orderAction?.action !== 'ship') continue;
+          if (s.orderAction.stoppedAt) continue;
           if (!isRunning(s.id) && s.orderAction.stage === 'done' && s.taskMeta?.status !== 'waiting' && !needsMaterial(s.orderAction)) continue;
           const matches = (s.orderAction.orders || []).filter(o => remaining.delete(o.orderId)).map(o => o.orderId);
           if (matches.length) reused.set(s.id,matches);
@@ -321,11 +323,7 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
       const flow=s.orderAction, now=Date.now();
       const closing=flow && (flow.stage!=='done' || needsMaterial(flow) || s.taskMeta?.status==='waiting');
       const orderIds=closing ? (flow.orders || [flow]).map(o=>o.orderId).filter(Boolean) : [];
-      if (closing) {
-        flow.stage='done';
-        flow.stoppedAt=now;
-        delete flow.askedIn;
-      }
+      if (closing) stopOrderFlow(flow,now);
       if (s.taskParentId && s.shopRole==='shipper') {
         s.taskMeta={...s.taskMeta,status:'done',statusText:'已停止',updatedAt:now};
       }

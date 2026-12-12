@@ -1,7 +1,7 @@
 import type { ChatLine } from './useWorkbench'
 
 export type OrderBoxStatus = 'running' | 'ready' | 'waiting' | 'failed' | 'done'
-export type OrderPendingAction = 'inscription' | 'process' | 'retry' | 'sample' | 'ship' | 'missing-style' | 'failed' | 'retry-jpg'
+export type OrderPendingAction = 'inscription' | 'process' | 'retry' | 'sample' | 'ship' | 'missing-style' | 'failed' | 'retry-jpg' | 'retry-canva'
 
 export type OrderBoxEntry =
   | { kind: 'progress'; id: string; text: string }
@@ -198,7 +198,11 @@ function inferStatus(box: OrderBox, active: boolean): { status: OrderBoxStatus; 
       continue
     }
     // Detail entries determine authoritative status
-    if (/待补素材|缺少样式|里没找到 .* 可核实样例|没找到 .* 可核实刻字样例|请补上/.test(clean) && !/net::ERR_|未加载|超时|连接已中断/.test(clean)) {
+    if (/^素材加载待重试/.test(clean)) {
+      status = 'waiting'
+      statusText = '素材加载待重试'
+      pendingAction = 'retry-canva'
+    } else if (/待补素材|缺少样式|里没找到 .* 可核实样例|没找到 .* 可核实刻字样例|请补上/.test(clean) && !/net::ERR_|未加载|超时|连接已中断/.test(clean)) {
       status = 'waiting'
       statusText = '待补素材'
       pendingAction = 'missing-style'
@@ -431,7 +435,7 @@ function buildOrderTurn(id: string, user: ChatLine | undefined, responses: ChatL
               ? 'warning'
               : /^失败[：:]/.test(clean)
                 ? 'error'
-                : /(?:待确认|等待重试|人机验证|待补齐核对)/.test(clean)
+                : /(?:待确认|等待重试|素材加载待重试|人机验证|待补齐核对)/.test(clean)
                   ? 'warning'
                   : 'normal'
             box.entries.push({ kind: 'detail', id: nextId('detail'), text: para, tone })

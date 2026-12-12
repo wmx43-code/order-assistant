@@ -15,6 +15,15 @@ before(async () => {
 })
 after(() => vite?.close())
 
+test('网格不完整时用重新读取素材按钮，避免误判为商品缺图',()=>{
+  const [turn]=groupChatTurns([
+    {id:'u',role:'user',text:'开始批量出图，订单 9000100001。'},
+    {id:'a',role:'assistant',text:'#9000100001 素材加载待重试：《厨房》Canva 页面网格只加载了 0 / 35 页。请稍后点击「重新读取素材」。'},
+  ],false)
+  assert.equal(turn.orders[0].status,'waiting')
+  assert.equal(turn.orders[0].pendingAction,'retry-canva')
+})
+
 test('缺素材有专门的等待和重试入口，连接故障仍可区分', () => {
   const [turn]=groupChatTurns([
     {id:'u',role:'user',text:'开始批量出图，订单 9000100001、9000100002。'},

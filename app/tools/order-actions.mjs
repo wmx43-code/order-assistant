@@ -1279,7 +1279,8 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
             if (!firstError || isCanvaLoadError(error)) firstError=error;
           }
         }
-        if (!shopCards.length || isCanvaLoadError(firstError)) throw firstError;
+        if (!shopCards.length || (!batch && isCanvaLoadError(firstError))) throw firstError;
+        let loadIssue=isCanvaLoadError(firstError)?firstError:null;
         flow.projectCards=shopCards;
         const pins=listingExample?.config?.canvaPages;
         let stalePages=false;
@@ -1305,7 +1306,14 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
         const review=async candidate=>{
           if(!candidate)return null;
           try { return await readShopCanvaExample(candidate,item,signal,!batch,proofMaterials(flow,item)); }
-          catch(error){ signal.throwIfAborted();if(isCanvaLoadError(error))throw error;return null; }
+          catch(error){
+            signal.throwIfAborted();
+            if(isCanvaLoadError(error)){
+              if(!batch)throw error;
+              loadIssue=error;
+            }
+            return null;
+          }
         };
         const galleryAssets=shopGalleryAssetSet(listing);
         if (!pins) {
@@ -1323,12 +1331,26 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
           }
         }
         if(batch&&(!pins||stalePages||(!listingExample.config.canvaNumbers&&!listingExample.effectDataUrl))){
-          for(const card of rankCanvaProjectCards(shopCards,item,listing,listingExample)){
-            const verified=await discoverShopExample(card,item,listing,signal,{...proofMaterials(flow,item),progress:onCanvaProgress,pins});
-            if(verified)return showExample(flow,msg,item,verified);
+          const ranked=rankCanvaProjectCards(shopCards,item,listing,listingExample);
+          for(const [i,card] of ranked.entries()){
+            signal.throwIfAborted();
+            const label=card.label||card.name;
+            onCanvaProgress?.(`正在核对 Canva 项目《${label}》（${i+1}/${ranked.length}）。`);
+            try{
+              const verified=await discoverShopExample(card,item,listing,signal,{...proofMaterials(flow,item),progress:onCanvaProgress,pins});
+              if(verified)return showExample(flow,msg,item,verified);
+            }catch(error){
+              signal.throwIfAborted();
+              if(!isCanvaLoadError(error))throw error;
+              loadIssue=Error(`《${label}》${error.message}`,{cause:error});
+              if(i+1<ranked.length)onCanvaProgress?.(`《${label}》暂未读全，继续核对其他候选项目。`);
+            }
           }
+          // An incomplete project cannot establish that artwork is missing.
+          if(loadIssue)throw loadIssue;
           if(stalePages)throw missingShopCanvaMaterial(resolvedPairs[0].proj,item,'可同时核实实物、字体和图案的样例',Error('旧页码已失效，已保留原画布'));
         }
+        if(loadIssue)throw loadIssue;
       } else {
         const key=JSON.stringify([item.listingId,item.pieces,item.font,item.design,flow.galleryHash]);
         const matched=exampleCache.get(flow)||new Map();
@@ -1444,7 +1466,7 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
       if(card){
         if(!args.examplePage||!args.fontPage||!args.designPage){
           const index=await canvaPageIndex(card,signal,item);flow.pageCount=index.total;flow.selectedTemplate=card.label;
-          const missing=projects.length>1?'当前项目没有可核实的对应页时，可切换查看其他已配置的店铺项目；全部项目都没有时，说明缺少样式并请用户补上。':projects.length===1?'没有可核实的对应页时，说明缺少哪项并请用户补充素材。':'没有对应实物可换一个候选设计。';
+          const missing=flow.projects.length>1?'当前项目没有可核实的对应页时，继续查看其他候选设计，包括同名设计。所有候选都读完且缺少素材时报告「待补素材」和具体缺项。':'项目读完后如缺少对应实物、字体或图案，报告「待补素材」和具体缺项。';
           const imageType=projects.length?'缩略图':'原图';
           const listingExample=itemListingExample(flow,item);
           const exampleNote=listingExample?.config?.note?`（商家说明：${listingExample.config.note}）`:'';

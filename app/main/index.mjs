@@ -195,6 +195,7 @@ function removeManager(id) {
   return {ok:true};
 }
 function deriveTaskStatus(session, terminal) {
+  if (session.orderAction?.stoppedAt) return { status:'done',statusText:'已停止' };
   if (terminal?.type === 'error') {
     return { status: 'failed', statusText: terminal.message === '已停止' ? '已停止' : '失败' };
   }
@@ -202,6 +203,7 @@ function deriveTaskStatus(session, terminal) {
   if (orders.some(o => o.status === 'inscription')) return { status: 'waiting', statusText: '刻字待确认' };
   if (orders.some(o => o.status === 'artwork-process')) return { status: 'waiting', statusText: '工艺待确认' };
   if (orders.some(o => o.status === 'listing-retry')) return { status: 'waiting', statusText: '等待重试' };
+  if (orders.some(o => o.status === 'canva-retry')) return { status:'waiting',statusText:'素材加载待重试' };
   if (orders.some(o => o.status === 'missing-material')) return { status: 'waiting', statusText: '待补素材' };
   if (orders.some(o => o.status === 'ready')) return { status: 'waiting', statusText: '待保存 JPG' };
   if (orders.some(o => o.status === 'saved' || o.status === 'shipment-check')) return { status: 'waiting', statusText: '待确认发货' };

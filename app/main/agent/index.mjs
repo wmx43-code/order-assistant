@@ -7,6 +7,7 @@ import { defaultWorkspace, workspacePath } from '../workspace.mjs';
 import { maxAttachments, maxFileSize } from '../attachments.mjs';
 import sharp from 'sharp';
 import { isCanvaLoadError, missingCanvaCause } from '../../../lib/shop-canva-project.mjs';
+import { isOrderStop, stopOrderFlow } from '../../tools/order-stop.mjs';
 import { shopFolderName, shopWorkspaceFolder } from '../../shops/cache.mjs';
 import { boundShopIdentity, dispatchTool, dispatchBatchTool, membersTool, stopMemberTool, shopControlTools, matchesShopName, setShopsTool, shopAliasInstruction } from '../manager.mjs';
 import { isArtTask, manageAutomationTool } from '../automations.mjs';
@@ -328,9 +329,12 @@ export async function runTurn({session,settings,signal,event,commitCompaction,lo
     if (trace) recordSkill(event,currentSkill);
   }
   if (automation && flow && (!batch || flow.stage !== 'prepare')) throw Error('自动化只能准备订单，等待用户在店铺子会话确认');
-  if (!delegated && !automation && !attachmentInput && (batch || flow?.stage === 'artwork-process' || flow?.listingRetry) && /^(?:取消|停止|算了)[。！! ]*$/u.test(text)) {
-    flow.stage = 'done';
-    event({type:'text-delta',text:batch?'已停止本批次操作。':'已停止该单出图。'});
+  const canStopBatch=pending?.kind==='batch' && !pending.stoppedAt &&
+    (batch || pending.orders?.some(o=>['missing-material','canva-retry'].includes(o.status)));
+  if (!delegated && !automation && !attachmentInput && !readOnly && isOrderStop(user) &&
+      (canStopBatch || flow?.stage === 'artwork-process' || flow?.listingRetry)) {
+    stopOrderFlow(pending);
+    event({type:'text-delta',text:canStopBatch?'已停止本批次操作。':'已停止该单出图。'});
     return;
   }
   const actionActive = () => !!flow && !readOnly && !['done','review-card'].includes(flow.stage) && (!delegated || prepareOrder);
@@ -509,11 +513,11 @@ export async function runTurn({session,settings,signal,event,commitCompaction,lo
             call:async(_id,name,args)=>{
               if(name!=='order_action_step'||!['chooseTemplate','matchOptions'].includes(order.stage))return {ok:false,error:'本次仅比对当前商品图表'};
               comparison.throwIfAborted();
-              if (args?.template) inspectedTemplates.add(String(args.template));
               const pending=step(args,comparison);
               inFlight=pending.catch(()=>{});
               try {
                 const out=await pending;
+                if(args?.template)inspectedTemplates.add(String(args.template));
                 return {ok:true,data:out.summary,images:(out.images||[]).map(url=>({mimeType:url.slice(5,url.indexOf(';')),data:url.slice(url.indexOf(',')+1)}))};
               } catch (err) {
                 stepErrors.push(err);
@@ -538,7 +542,7 @@ export async function runTurn({session,settings,signal,event,commitCompaction,lo
       if(loadError)throw loadError;
       const missing=bestRunInfo.stepErrors.find(missingCanvaCause);
       if(missing)throw missing;
-      if (bestRunInfo.inspectedTemplates.size && /(?:找不到|没找到|未找到|缺少|缺失).{0,24}(?:样例|图案|字体|素材|样式)/u.test(bestRunInfo.modelText))return;
+      if (bestRunInfo.inspectedTemplates.size && /待补素材|(?:找不到|没找到|未找到|缺少|缺失).{0,24}(?:样例|图案|字体|素材|样式)/u.test(bestRunInfo.modelText))return;
       if(!bestRunInfo.stepErrors.length && bestRunInfo.modelText) {
         throw Error('图表比对未提交可验证的编号，请核对 Listing 的项目、页码和对应编号。'+order.matchDiagnostic);
       }
