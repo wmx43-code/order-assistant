@@ -150,7 +150,16 @@ export function EditDialog({
     if (!settings || !w.api.updater) return
     let live = true
     void w.api.updater.status().then(s => { if (live) setUpdate(s) }).catch(() => {})
-    return () => { live = false }
+    const off = w.api.onEvent(e => {
+      if (!live) return
+      if ((e.type === 'update-status' || e.type === 'update-available') && e.update) {
+        setUpdate(e.update)
+      }
+    })
+    return () => {
+      live = false
+      off()
+    }
   }, [settings, w.api])
   useEffect(() => {
     let live = true
@@ -439,14 +448,41 @@ export function EditDialog({
                 <legend>版本与更新</legend>
                 <p>
                   当前版本：{update?.currentVersion ? `v${update.currentVersion}` : '读取中…'}
-                  {update?.hasUpdate && update.latestVersion ? ` · 发现新版本 v${update.latestVersion}` : update?.checkedAt && !update.error ? ' · 已是最新' : ''}
+                  {update?.hasUpdate && update.latestVersion
+                    ? update.stage === 'ready'
+                      ? ` · v${update.latestVersion} 已下载就绪${update.verified ? '（校验通过）' : ''}`
+                      : update.stage === 'downloading'
+                        ? ` · 正在下载 v${update.latestVersion}…`
+                        : update.stage === 'verifying'
+                          ? ` · 正在校验 v${update.latestVersion}…`
+                          : update.stage === 'installing'
+                            ? ` · 正在启动安装并重启…`
+                            : ` · 发现新版本 v${update.latestVersion}`
+                    : update?.checkedAt && !update.error
+                      ? ' · 已是最新'
+                      : ''}
                 </p>
                 {update?.error && <p className="error">{update.error}</p>}
+                {(update?.stage === 'downloading' || update?.stage === 'verifying') && (
+                  <div className="update-progress">
+                    <div className="update-progress-track">
+                      <div
+                        className="update-progress-fill"
+                        style={{ width: `${Math.max(2, Math.min(100, update.percent || 0))}%` }}
+                      />
+                    </div>
+                    <small>
+                      {update.stage === 'verifying'
+                        ? '正在校验安装包完整性…'
+                        : `${update.percent || 0}%${update.totalBytes ? ` · ${(Number(update.downloadedBytes || 0) / 1048576).toFixed(1)} MB / ${(update.totalBytes / 1048576).toFixed(1)} MB` : ''}${update.speedBps ? ` · ${(update.speedBps / 1048576).toFixed(2)} MB/s` : ''}`}
+                    </small>
+                  </div>
+                )}
                 {update?.hasUpdate && update.notes && <p><small>{update.notes.slice(0, 240)}</small></p>}
                 <div className="actions">
                   <button
                     type="button"
-                    disabled={checkingUpdate}
+                    disabled={checkingUpdate || update?.stage === 'downloading' || update?.stage === 'verifying' || update?.stage === 'installing'}
                     onClick={() => {
                       setCheckingUpdate(true)
                       void w.api.updater?.check()
@@ -457,12 +493,37 @@ export function EditDialog({
                   >
                     {checkingUpdate ? '检查中…' : '检查更新'}
                   </button>
-                  {update?.hasUpdate && (
+                  {update?.hasUpdate && update.stage === 'ready' && w.api.updater.install && (
                     <button
                       type="button"
-                      onClick={() => void w.api.updater?.openDownload('asset').catch(w.report)}
+                      className="primary"
+                      onClick={() => void w.api.updater?.install?.().catch(w.report)}
                     >
-                      下载新版本
+                      立即重启安装 v{update.latestVersion}
+                    </button>
+                  )}
+                  {update?.hasUpdate && (update.stage === 'downloading' || update.stage === 'verifying') && w.api.updater.cancelDownload && (
+                    <button
+                      type="button"
+                      disabled={update.stage === 'verifying'}
+                      onClick={() => void w.api.updater?.cancelDownload?.().then(setUpdate).catch(w.report)}
+                    >
+                      取消下载
+                    </button>
+                  )}
+                  {update?.hasUpdate && update.stage !== 'downloading' && update.stage !== 'verifying' && update.stage !== 'ready' && update.stage !== 'installing' && (
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() => {
+                        if (w.api.updater?.download) {
+                          void w.api.updater.download().then(setUpdate).catch(w.report)
+                        } else {
+                          void w.api.updater?.openDownload('asset').catch(w.report)
+                        }
+                      }}
+                    >
+                      应用内更新 v{update.latestVersion}
                     </button>
                   )}
                   <button

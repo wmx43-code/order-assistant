@@ -146,7 +146,10 @@ export function App({ api }: { api: AgentApi }) {
     let live = true
     void api.updater.status().then(s => { if (live && s.hasUpdate) setUpdate(s) }).catch(() => {})
     const off = api.onEvent(e => {
-      if (e.type === 'update-available' && e.update?.hasUpdate) setUpdate(e.update)
+      if (!live) return
+      if ((e.type === 'update-available' || e.type === 'update-status') && e.update) {
+        setUpdate(e.update.hasUpdate ? e.update : null)
+      }
     })
     return () => { live = false; off() }
   }, [api])
@@ -643,11 +646,37 @@ export function App({ api }: { api: AgentApi }) {
         <div>
           {update?.hasUpdate && update.latestVersion && api.updater && (
             <button
-              title={update.assetName ? `下载 ${update.assetName}` : '打开发布页下载新版本'}
-              onClick={() => void api.updater?.openDownload('asset').catch(w.report)}
+              title={
+                update.stage === 'ready'
+                  ? `点击立即安装 v${update.latestVersion} 并重启`
+                  : update.stage === 'downloading'
+                    ? '点击打开设置查看下载进度'
+                    : update.assetName
+                      ? `在应用内下载并更新 ${update.assetName}`
+                      : '在应用内下载新版本'
+              }
+              onClick={() => {
+                if (update.stage === 'ready' && api.updater?.install) {
+                  void api.updater.install().catch(w.report)
+                } else if (update.stage === 'downloading' || update.stage === 'verifying' || update.stage === 'installing') {
+                  open('settings')
+                } else if (api.updater?.download) {
+                  void api.updater.download().catch(w.report)
+                } else {
+                  void api.updater?.openDownload('asset').catch(w.report)
+                }
+              }}
             >
-              <i className="dot amber" />
-              新版本 v{update.latestVersion} · 下载更新
+              <i className={`dot ${update.stage === 'ready' ? 'green' : 'amber'}`} />
+              {update.stage === 'ready'
+                ? `v${update.latestVersion} 已就绪 · 重启安装`
+                : update.stage === 'downloading'
+                  ? `更新下载中 ${update.percent || 0}%`
+                  : update.stage === 'verifying'
+                    ? '正在校验更新…'
+                    : update.stage === 'installing'
+                      ? '正在重启安装…'
+                      : `新版本 v${update.latestVersion} · 立即更新`}
             </button>
           )}
           {env.map((s) => (

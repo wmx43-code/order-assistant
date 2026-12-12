@@ -765,6 +765,9 @@ const methods = {
     if (result.hasUpdate) emit(null, { type: 'update-available', update: result });
     return result;
   },
+  downloadUpdate: () => updater.download(),
+  cancelUpdateDownload: () => updater.cancelDownload(),
+  installUpdate: () => updater.installAndRestart(),
   openUpdateDownload: kind => updater.openDownload(kind),
   async getConnectors(refresh = false) {
     const clis = await detectClis(refresh === true);
@@ -893,7 +896,16 @@ else {
     } else {
       app.applicationMenu = null;
     }
-    updater = createUpdater({ currentVersion: app.getVersion(), openExternal: url => shell.openExternal(url) });
+    updater = createUpdater({
+      currentVersion: app.getVersion(),
+      updatesDir: path.join(app.getPath('userData'), 'updates'),
+      appExecPath: process.execPath,
+      isPackaged: app.isPackaged,
+      openExternal: url => shell.openExternal(url),
+      openPath: filePath => shell.openPath(filePath),
+      onStatus: state => emit(null, { type: 'update-status', update: state }),
+      quitApp: () => app.quit(),
+    });
     configureConnectorsPath(app.getPath('userData'));
     attachments = attachmentStore(app.getPath('userData'),nativeImage);
     store = openStore(app.getPath('userData'),{lookupShop:envId => shopCatalog().find(row => row.envId === envId)});

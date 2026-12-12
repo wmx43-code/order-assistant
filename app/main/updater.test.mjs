@@ -1,6 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createUpdater, isAllowedUpdateUrl, isNewerVersion, pickReleaseAsset } from './updater.mjs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  createUpdater,
+  detectMacAppBundle,
+  isAllowedUpdateUrl,
+  isNewerVersion,
+  parseManifestSha512,
+  pickInAppAsset,
+  pickReleaseAsset,
+} from './updater.mjs';
 
 test('版本号比较识别正式版升级与预发布版', () => {
   assert.equal(isNewerVersion('1.0.1', '1.0.0'), true);
@@ -16,10 +28,33 @@ test('按平台和架构挑选对应安装包资产', () => {
     { name: 'Order-Workbench-Setup-1.1.0-x64.exe', browser_download_url: 'https://github.com/wmx43-code/order-assistant/releases/download/v1.1.0/Order-Workbench-Setup-1.1.0-x64.exe' },
     { name: 'Order-Workbench-1.1.0-arm64.dmg', browser_download_url: 'https://github.com/wmx43-code/order-assistant/releases/download/v1.1.0/Order-Workbench-1.1.0-arm64.dmg' },
     { name: 'Order-Workbench-1.1.0-x64.dmg', browser_download_url: 'https://github.com/wmx43-code/order-assistant/releases/download/v1.1.0/Order-Workbench-1.1.0-x64.dmg' },
+    { name: 'Order-Workbench-1.1.0-arm64.zip', browser_download_url: 'https://github.com/wmx43-code/order-assistant/releases/download/v1.1.0/Order-Workbench-1.1.0-arm64.zip' },
+    { name: 'Order-Workbench-1.1.0-x64.zip', browser_download_url: 'https://github.com/wmx43-code/order-assistant/releases/download/v1.1.0/Order-Workbench-1.1.0-x64.zip' },
   ];
   assert.equal(pickReleaseAsset(assets, 'win32', 'x64')?.name, 'Order-Workbench-Setup-1.1.0-x64.exe');
   assert.equal(pickReleaseAsset(assets, 'darwin', 'arm64')?.name, 'Order-Workbench-1.1.0-arm64.dmg');
   assert.equal(pickReleaseAsset(assets, 'darwin', 'x64')?.name, 'Order-Workbench-1.1.0-x64.dmg');
+  assert.equal(pickInAppAsset(assets, 'win32', 'x64')?.name, 'Order-Workbench-Setup-1.1.0-x64.exe');
+  assert.equal(pickInAppAsset(assets, 'darwin', 'arm64')?.name, 'Order-Workbench-1.1.0-arm64.zip');
+  assert.equal(pickInAppAsset(assets, 'darwin', 'x64')?.name, 'Order-Workbench-1.1.0-x64.zip');
+});
+
+test('解析 latest.yml 与 latest-mac.yml 中的 SHA-512 摘要', () => {
+  const macYml = [
+    'version: 1.2.0',
+    'files:',
+    '  - url: Order-Workbench-1.2.0-x64.zip',
+    '    sha512: X64ZIPHASH==',
+    '    size: 100',
+    '  - url: Order-Workbench-1.2.0-arm64.zip',
+    '    sha512: ARM64ZIPHASH==',
+    '    size: 101',
+    'path: Order-Workbench-1.2.0-arm64.zip',
+    'sha512: ARM64ZIPHASH==',
+  ].join('\n');
+  assert.equal(parseManifestSha512(macYml, 'Order-Workbench-1.2.0-x64.zip'), 'X64ZIPHASH==');
+  assert.equal(parseManifestSha512(macYml, 'Order-Workbench-1.2.0-arm64.zip'), 'ARM64ZIPHASH==');
+  assert.equal(parseManifestSha512(macYml, 'missing.zip'), null);
 });
 
 test('更新检查仅放行本仓库 GitHub Releases 链接，并在检测到新版本时返回下载链接', async () => {
@@ -53,4 +88,294 @@ test('更新检查仅放行本仓库 GitHub Releases 链接，并在检测到新
   assert.equal(result.assetName, 'Order-Workbench-1.1.0-arm64.dmg');
   await updater.openDownload();
   assert.equal(opened[0], 'https://github.com/wmx43-code/order-assistant/releases/download/v1.1.0/Order-Workbench-1.1.0-arm64.dmg');
+});
+
+test('Windows 应用内下载支持授权重定向、SHA-512 校验与一键重启安装', async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'ow-updater-win-'));
+  try {
+    const payload = Buffer.from('MZ-fake-nsis-installer-payload-1234567890');
+    const sha512 = createHash('sha512').update(payload).digest('base64');
+    const statuses = [];
+    const spawns = [];
+    let quitCalled = false;
+
+    const updater = createUpdater({
+      currentVersion: '1.1.1',
+      platform: 'win32',
+      arch: 'x64',
+      updatesDir: tmpDir,
+      quitDelayMs: 0,
+      onStatus: s => statuses.push(s.stage),
+      spawnImpl: (cmd, args, opts) => {
+        spawns.push({ cmd, args, opts });
+        return { unref() {} };
+      },
+      quitApp: () => { quitCalled = true; },
+      fetchImpl: async url => {
+        if (url.includes('/releases/latest')) {
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return {
+                tag_name: 'v1.2.0',
+                html_url: 'https://github.com/wmx43-code/order-assistant/releases/tag/v1.2.0',
+                body: '应用内更新',
+                assets: [
+                  {
+                    name: 'Order-Workbench-Setup-1.2.0-x64.exe',
+                    size: payload.length,
+                    browser_download_url: 'https://github.com/wmx43-code/order-assistant/releases/download/v1.2.0/Order-Workbench-Setup-1.2.0-x64.exe',
+                  },
+                  {
+                    name: 'latest.yml',
+                    browser_download_url: 'https://github.com/wmx43-code/order-assistant/releases/download/v1.2.0/latest.yml',
+                  },
+                ],
+              };
+            },
+          };
+        }
+        if (url.endsWith('/latest.yml')) {
+          return {
+            ok: true,
+            status: 200,
+            async text() {
+              return `version: 1.2.0\nfiles:\n  - url: Order-Workbench-Setup-1.2.0-x64.exe\n    sha512: ${sha512}\n`;
+            },
+          };
+        }
+        if (url.includes('github.com/wmx43-code/order-assistant/releases/download')) {
+          return {
+            ok: false,
+            status: 302,
+            headers: new Headers({ location: 'https://release-assets.githubusercontent.com/installer.exe' }),
+          };
+        }
+        if (url === 'https://release-assets.githubusercontent.com/installer.exe') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-length': String(payload.length) }),
+            body: (async function* () {
+              yield payload.subarray(0, 10);
+              yield payload.subarray(10);
+            })(),
+          };
+        }
+        throw Error(`unexpected url: ${url}`);
+      },
+    });
+
+    const checked = await updater.check();
+    assert.equal(checked.hasUpdate, true);
+    assert.equal(checked.stage, 'available');
+
+    const downloaded = await updater.download();
+    assert.equal(downloaded.stage, 'ready');
+    assert.equal(downloaded.verified, true);
+    assert.equal(downloaded.percent, 100);
+    assert.ok(downloaded.downloadedPath && existsSync(downloaded.downloadedPath));
+    assert.deepEqual(readFileSync(downloaded.downloadedPath), payload);
+    assert.ok(statuses.includes('downloading'));
+    assert.ok(statuses.includes('verifying'));
+    assert.ok(statuses.includes('ready'));
+
+    const installRes = await updater.installAndRestart();
+    assert.equal(installRes.ok, true);
+    assert.equal(installRes.mode, 'win-nsis');
+    assert.equal(spawns.length, 1);
+    assert.equal(spawns[0].cmd, downloaded.downloadedPath);
+    assert.equal(spawns[0].opts.detached, true);
+    assert.equal(quitCalled, true);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('下载校验发现 SHA-512 不匹配或非法重定向时立即拒绝并清理临时文件', async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'ow-updater-sec-'));
+  try {
+    const updater = createUpdater({
+      currentVersion: '1.1.1',
+      platform: 'win32',
+      arch: 'x64',
+      updatesDir: tmpDir,
+      fetchImpl: async url => {
+        if (url.includes('/releases/latest')) {
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return {
+                tag_name: 'v1.2.0',
+                html_url: 'https://github.com/wmx43-code/order-assistant/releases/tag/v1.2.0',
+                assets: [
+                  {
+                    name: 'Order-Workbench-Setup-1.2.0-x64.exe',
+                    browser_download_url: 'https://github.com/wmx43-code/order-assistant/releases/download/v1.2.0/Order-Workbench-Setup-1.2.0-x64.exe',
+                  },
+                  {
+                    name: 'latest.yml',
+                    browser_download_url: 'https://github.com/wmx43-code/order-assistant/releases/download/v1.2.0/latest.yml',
+                  },
+                ],
+              };
+            },
+          };
+        }
+        if (url.endsWith('/latest.yml')) {
+          return {
+            ok: true,
+            status: 200,
+            async text() {
+              return 'version: 1.2.0\nfiles:\n  - url: Order-Workbench-Setup-1.2.0-x64.exe\n    sha512: EXPECTEDHASH==\n';
+            },
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          body: (async function* () { yield Buffer.from('tampered-bytes'); })(),
+        };
+      },
+    });
+
+    await updater.check();
+    await assert.rejects(() => updater.download(), /SHA-512/);
+    assert.equal(existsSync(path.join(tmpDir, 'Order-Workbench-Setup-1.2.0-x64.exe')), false);
+    assert.equal(existsSync(path.join(tmpDir, 'Order-Workbench-Setup-1.2.0-x64.exe.part')), false);
+
+    const evilUpdater = createUpdater({
+      currentVersion: '1.1.1',
+      platform: 'win32',
+      arch: 'x64',
+      updatesDir: tmpDir,
+      fetchImpl: async url => {
+        if (url.includes('/releases/latest')) {
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return {
+                tag_name: 'v1.2.0',
+                html_url: 'https://github.com/wmx43-code/order-assistant/releases/tag/v1.2.0',
+                assets: [
+                  {
+                    name: 'Order-Workbench-Setup-1.2.0-x64.exe',
+                    browser_download_url: 'https://github.com/wmx43-code/order-assistant/releases/download/v1.2.0/Order-Workbench-Setup-1.2.0-x64.exe',
+                  },
+                ],
+              };
+            },
+          };
+        }
+        return {
+          ok: false,
+          status: 302,
+          headers: new Headers({ location: 'https://evil.example.com/malware.exe' }),
+        };
+      },
+    });
+    await evilUpdater.check();
+    await assert.rejects(() => evilUpdater.download(), /非授权更新地址/);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('macOS 打包应用使用 zip 替换脚本实现应用内无缝重启更新', async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'ow-updater-mac-'));
+  try {
+    const fakeAppsDir = path.join(tmpDir, 'Applications');
+    mkdirSync(fakeAppsDir, { recursive: true });
+    const fakeAppBundle = `${fakeAppsDir.replace(/\\/g, '/')}/Order Workbench.app`;
+    const fakeExecPath = `${fakeAppBundle}/Contents/MacOS/Order Workbench`;
+    assert.equal(detectMacAppBundle(fakeExecPath), fakeAppBundle);
+
+    const zipBytes = Buffer.from('PK\x03\x04fake-mac-app-zip');
+    const sha512 = createHash('sha512').update(zipBytes).digest('base64');
+    const spawns = [];
+    let quitCalled = false;
+
+    const updater = createUpdater({
+      currentVersion: '1.1.1',
+      platform: 'darwin',
+      arch: 'arm64',
+      updatesDir: tmpDir,
+      appExecPath: fakeExecPath,
+      isPackaged: true,
+      pid: 4242,
+      quitDelayMs: 0,
+      spawnImpl: (cmd, args, opts) => {
+        spawns.push({ cmd, args, opts });
+        return { unref() {} };
+      },
+      quitApp: () => { quitCalled = true; },
+      fetchImpl: async url => {
+        if (url.includes('/releases/latest')) {
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return {
+                tag_name: 'v1.2.0',
+                html_url: 'https://github.com/wmx43-code/order-assistant/releases/tag/v1.2.0',
+                assets: [
+                  {
+                    name: 'Order-Workbench-1.2.0-arm64.dmg',
+                    browser_download_url: 'https://github.com/wmx43-code/order-assistant/releases/download/v1.2.0/Order-Workbench-1.2.0-arm64.dmg',
+                  },
+                  {
+                    name: 'Order-Workbench-1.2.0-arm64.zip',
+                    size: zipBytes.length,
+                    browser_download_url: 'https://github.com/wmx43-code/order-assistant/releases/download/v1.2.0/Order-Workbench-1.2.0-arm64.zip',
+                  },
+                  {
+                    name: 'latest-mac.yml',
+                    browser_download_url: 'https://github.com/wmx43-code/order-assistant/releases/download/v1.2.0/latest-mac.yml',
+                  },
+                ],
+              };
+            },
+          };
+        }
+        if (url.endsWith('/latest-mac.yml')) {
+          return {
+            ok: true,
+            status: 200,
+            async text() {
+              return `version: 1.2.0\nfiles:\n  - url: Order-Workbench-1.2.0-arm64.zip\n    sha512: ${sha512}\n`;
+            },
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-length': String(zipBytes.length) }),
+          body: (async function* () { yield zipBytes; })(),
+        };
+      },
+    });
+
+    const checked = await updater.check();
+    assert.equal(checked.assetName, 'Order-Workbench-1.2.0-arm64.zip');
+
+    const downloaded = await updater.download();
+    assert.equal(downloaded.stage, 'ready');
+    assert.equal(downloaded.verified, true);
+
+    const installRes = await updater.installAndRestart();
+    assert.equal(installRes.ok, true);
+    assert.equal(installRes.mode, 'macos-zip-swap');
+    assert.equal(spawns.length, 1);
+    assert.equal(spawns[0].cmd, '/bin/sh');
+    assert.equal(spawns[0].args[1], '4242');
+    assert.equal(spawns[0].args[2], downloaded.downloadedPath);
+    assert.equal(spawns[0].args[3], fakeAppBundle);
+    assert.equal(quitCalled, true);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

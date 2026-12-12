@@ -60,6 +60,9 @@ api.browser = {
 api.updater = {
   status: () => ipcRenderer.invoke('agent:getUpdateStatus'),
   check: () => ipcRenderer.invoke('agent:checkUpdate'),
+  download: () => ipcRenderer.invoke('agent:downloadUpdate'),
+  cancelDownload: () => ipcRenderer.invoke('agent:cancelUpdateDownload'),
+  install: () => ipcRenderer.invoke('agent:installUpdate'),
   openDownload: kind => ipcRenderer.invoke('agent:openUpdateDownload', kind),
 };
 api.connectors = {

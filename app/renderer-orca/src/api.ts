@@ -175,6 +175,15 @@ export type ConnectorsSnapshot = {
   cliOverrides: Record<string, { customPath?: string }>
   apiProviders: ApiProviderConfig[]
 }
+export type UpdateStage =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'ready'
+  | 'installing'
+  | 'error'
 export type UpdateStatus = {
   currentVersion: string
   latestVersion: string | null
@@ -186,6 +195,14 @@ export type UpdateStatus = {
   publishedAt: string | null
   checkedAt: string | null
   error: string | null
+  stage?: UpdateStage
+  downloadedBytes?: number
+  totalBytes?: number
+  percent?: number
+  speedBps?: number
+  downloadedPath?: string | null
+  verified?: boolean
+  inAppSupported?: boolean
 }
 export type AgentEvent = {
   update?: UpdateStatus
@@ -419,6 +436,9 @@ export type AgentApi = {
   updater?: {
     status(): Promise<UpdateStatus>
     check(): Promise<UpdateStatus>
+    download?(): Promise<UpdateStatus>
+    cancelDownload?(): Promise<UpdateStatus>
+    install?(): Promise<{ ok: boolean; mode?: string; path?: string }>
     openDownload(kind?: 'asset' | 'release'): Promise<{ ok: boolean; url: string }>
   }
   getOrderStates?(scope: OrderScope): Promise<OrderList>

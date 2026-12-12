@@ -1,6 +1,46 @@
+import { createHash } from 'node:crypto';
+import { createWriteStream, accessSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+
 export const GITHUB_REPO = 'wmx43-code/order-assistant';
 const RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
 const LATEST_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
+const MAX_REDIRECTS = 5;
+
+const MACOS_UPDATE_SCRIPT = `#!/bin/sh
+set -e
+PID="$1"
+ZIP_PATH="$2"
+APP_PATH="$3"
+WORK_DIR="$(mktemp -d "\${TMPDIR:-/tmp}/order-workbench-update.XXXXXX")"
+BACKUP_PATH="\${APP_PATH}.bak.$$"
+cleanup() { rm -rf "$WORK_DIR"; }
+trap cleanup EXIT
+i=0
+while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 150 ]; do
+  sleep 0.2
+  i=$((i + 1))
+done
+/usr/bin/ditto -xk "$ZIP_PATH" "$WORK_DIR"
+NEW_APP="$(find "$WORK_DIR" -maxdepth 2 -name "*.app" -type d | head -n 1)"
+if [ -z "$NEW_APP" ]; then
+  exit 1
+fi
+if [ -d "$APP_PATH" ]; then
+  mv "$APP_PATH" "$BACKUP_PATH"
+fi
+if mv "$NEW_APP" "$APP_PATH"; then
+  rm -rf "$BACKUP_PATH"
+  /usr/bin/xattr -dr com.apple.quarantine "$APP_PATH" 2>/dev/null || true
+  rm -f "$ZIP_PATH"
+  /usr/bin/open "$APP_PATH"
+else
+  [ -d "$BACKUP_PATH" ] && mv "$BACKUP_PATH" "$APP_PATH"
+  exit 1
+fi
+`;
 
 export function parseSemver(raw) {
   const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(String(raw || '').trim());
@@ -25,8 +65,14 @@ export function isNewerVersion(candidate, current) {
   return a.prerelease > b.prerelease;
 }
 
+function normalizeAssets(assets) {
+  return Array.isArray(assets)
+    ? assets.filter(a => typeof a?.name === 'string' && typeof a?.browser_download_url === 'string')
+    : [];
+}
+
 export function pickReleaseAsset(assets = [], platform = process.platform, arch = process.arch) {
-  const list = Array.isArray(assets) ? assets.filter(a => typeof a?.name === 'string' && typeof a?.browser_download_url === 'string') : [];
+  const list = normalizeAssets(assets);
   if (!list.length) return null;
   const archPattern = arch === 'arm64' ? /arm64|aarch64/i : /x64|amd64|x86_64/i;
   if (platform === 'win32') {
@@ -48,6 +94,68 @@ export function pickReleaseAsset(assets = [], platform = process.platform, arch 
   return list.find(a => /\.(AppImage|deb|tar\.gz)$/i.test(a.name)) || null;
 }
 
+export function pickInAppAsset(assets = [], platform = process.platform, arch = process.arch) {
+  const list = normalizeAssets(assets);
+  if (!list.length) return null;
+  const archPattern = arch === 'arm64' ? /arm64|aarch64/i : /x64|amd64|x86_64/i;
+  if (platform === 'darwin') {
+    return (
+      list.find(a => /\.zip$/i.test(a.name) && archPattern.test(a.name)) ||
+      list.find(a => /\.dmg$/i.test(a.name) && archPattern.test(a.name)) ||
+      list.find(a => /\.zip$/i.test(a.name)) ||
+      list.find(a => /\.dmg$/i.test(a.name)) ||
+      null
+    );
+  }
+  return pickReleaseAsset(list, platform, arch);
+}
+
+export function pickManifestAsset(assets = [], platform = process.platform) {
+  const list = normalizeAssets(assets);
+  if (platform === 'win32') return list.find(a => a.name.toLowerCase() === 'latest.yml') || null;
+  if (platform === 'darwin') return list.find(a => a.name.toLowerCase() === 'latest-mac.yml') || null;
+  return list.find(a => a.name.toLowerCase() === 'latest-linux.yml') || null;
+}
+
+function unquoteYaml(raw) {
+  const trimmed = String(raw || '').trim();
+  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+export function parseManifestSha512(yamlText, filename) {
+  if (!yamlText || !filename) return null;
+  const target = path.basename(String(filename)).toLowerCase();
+  const lines = String(yamlText).split(/\r?\n/);
+  let currentUrl = null;
+  let topPath = null;
+  let topSha = null;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const itemUrl = /^-\s*url:\s*(.+)$/i.exec(line);
+    if (itemUrl) {
+      currentUrl = path.basename(unquoteYaml(itemUrl[1])).toLowerCase();
+      continue;
+    }
+    const shaMatch = /^sha512:\s*(.+)$/i.exec(line);
+    if (shaMatch) {
+      const value = unquoteYaml(shaMatch[1]);
+      if (currentUrl && currentUrl === target) return value;
+      if (!rawLine.startsWith(' ') && !rawLine.startsWith('\t')) topSha = value;
+      continue;
+    }
+    const pathMatch = /^path:\s*(.+)$/i.exec(line);
+    if (pathMatch && !rawLine.startsWith(' ') && !rawLine.startsWith('\t')) {
+      topPath = path.basename(unquoteYaml(pathMatch[1])).toLowerCase();
+    }
+  }
+  if (topPath === target && topSha) return topSha;
+  return null;
+}
+
 export function isAllowedUpdateUrl(url) {
   try {
     const parsed = new URL(String(url || ''));
@@ -55,14 +163,123 @@ export function isAllowedUpdateUrl(url) {
     return (
       (parsed.hostname === 'github.com' && parsed.pathname.toLowerCase().startsWith(`/${GITHUB_REPO.toLowerCase()}/`)) ||
       parsed.hostname === 'objects.githubusercontent.com' ||
-      parsed.hostname === 'release-assets.githubusercontent.com'
+      parsed.hostname === 'release-assets.githubusercontent.com' ||
+      parsed.hostname === 'github-releases.githubusercontent.com'
     );
   } catch {
     return false;
   }
 }
 
-export function createUpdater({ currentVersion, platform = process.platform, arch = process.arch, fetchImpl = fetch, openExternal } = {}) {
+export function detectMacAppBundle(execPath) {
+  const match = /^(.+?\.app)\/Contents\/MacOS\//.exec(String(execPath || ''));
+  return match ? match[1] : null;
+}
+
+function safeUnlink(filePath) {
+  try {
+    if (filePath && existsSync(filePath)) unlinkSync(filePath);
+  } catch {
+    // ignore cleanup failure
+  }
+}
+
+async function hashFileSha512(filePath) {
+  const buf = await readFile(filePath);
+  return createHash('sha512').update(buf).digest('base64');
+}
+
+async function fetchAllowed(url, fetchImpl, { headers = {}, signal } = {}) {
+  let currentUrl = url;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    if (!isAllowedUpdateUrl(currentUrl)) throw Error(`已拦截非授权更新地址：${currentUrl}`);
+    const res = await fetchImpl(currentUrl, { headers, signal, redirect: 'manual' });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers?.get?.('location');
+      if (!loc) throw Error(`更新下载重定向缺少目标地址（HTTP ${res.status}）`);
+      currentUrl = new URL(loc, currentUrl).toString();
+      continue;
+    }
+    return res;
+  }
+  throw Error('更新下载重定向次数过多');
+}
+
+async function* iterateBody(res) {
+  const body = res.body;
+  if (body && typeof body.getReader === 'function') {
+    const reader = body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) yield Buffer.from(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return;
+  }
+  if (body && typeof body[Symbol.asyncIterator] === 'function') {
+    for await (const chunk of body) {
+      if (chunk) yield Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    }
+    return;
+  }
+  if (typeof res.arrayBuffer === 'function') {
+    yield Buffer.from(await res.arrayBuffer());
+    return;
+  }
+  throw Error('响应体不可读取');
+}
+
+function writeChunk(stream, chunk) {
+  return new Promise((resolve, reject) => {
+    const onError = err => {
+      stream.off('drain', onDrain);
+      reject(err);
+    };
+    const onDrain = () => {
+      stream.off('error', onError);
+      resolve();
+    };
+    if (stream.write(chunk)) {
+      resolve();
+    } else {
+      stream.once('error', onError);
+      stream.once('drain', onDrain);
+    }
+  });
+}
+
+function closeStream(stream) {
+  return new Promise((resolve, reject) => {
+    stream.once('error', reject);
+    stream.end(() => resolve());
+  });
+}
+
+export function createUpdater({
+  currentVersion,
+  platform = process.platform,
+  arch = process.arch,
+  updatesDir = null,
+  appExecPath = process.execPath,
+  isPackaged = false,
+  pid = process.pid,
+  quitDelayMs = 200,
+  fetchImpl = fetch,
+  openExternal,
+  openPath,
+  onStatus,
+  spawnImpl = spawn,
+  quitApp,
+} = {}) {
+  let activeDownloadPromise = null;
+  let activeAbort = null;
+  let manifestUrl = null;
+  let assetSize = 0;
+
   let latestState = {
     currentVersion,
     latestVersion: null,
@@ -74,10 +291,65 @@ export function createUpdater({ currentVersion, platform = process.platform, arc
     publishedAt: null,
     checkedAt: null,
     error: null,
+    stage: 'idle',
+    downloadedBytes: 0,
+    totalBytes: 0,
+    percent: 0,
+    speedBps: 0,
+    downloadedPath: null,
+    verified: false,
+    inAppSupported: Boolean(updatesDir),
   };
+
+  function status() {
+    return { ...latestState };
+  }
+
+  function updateState(patch, notify = true) {
+    latestState = { ...latestState, ...patch };
+    if (notify && typeof onStatus === 'function') {
+      try {
+        onStatus(status());
+      } catch {
+        // ignore listener errors
+      }
+    }
+    return status();
+  }
+
+  async function fetchExpectedSha512(assetName, signal) {
+    if (!manifestUrl || !isAllowedUpdateUrl(manifestUrl)) return null;
+    try {
+      const res = await fetchAllowed(manifestUrl, fetchImpl, {
+        headers: { 'User-Agent': `Order-Workbench/${currentVersion}` },
+        signal,
+      });
+      if (!res.ok) return null;
+      const yamlText = await res.text();
+      return parseManifestSha512(yamlText, assetName);
+    } catch {
+      return null;
+    }
+  }
+
+  function cleanupOldUpdates(keepFileName) {
+    if (!updatesDir || !existsSync(updatesDir)) return;
+    try {
+      for (const name of readdirSync(updatesDir)) {
+        if (name === keepFileName || name === `${keepFileName}.part`) continue;
+        safeUnlink(path.join(updatesDir, name));
+      }
+    } catch {
+      // ignore cleanup failures
+    }
+  }
 
   async function check() {
     const checkedAt = new Date().toISOString();
+    const busy = latestState.stage === 'downloading' || latestState.stage === 'verifying' || latestState.stage === 'installing';
+    if (busy) return status();
+
+    updateState({ stage: 'checking', error: null });
     try {
       const res = await fetchImpl(LATEST_API, {
         headers: {
@@ -87,17 +359,69 @@ export function createUpdater({ currentVersion, platform = process.platform, arc
         signal: AbortSignal.timeout(10000),
       });
       if (res.status === 404) {
-        latestState = { ...latestState, latestVersion: currentVersion, hasUpdate: false, releaseUrl: RELEASES_URL, downloadUrl: null, assetName: null, notes: '', publishedAt: null, checkedAt, error: null };
-        return latestState;
+        manifestUrl = null;
+        assetSize = 0;
+        return updateState({
+          latestVersion: currentVersion,
+          hasUpdate: false,
+          releaseUrl: RELEASES_URL,
+          downloadUrl: null,
+          assetName: null,
+          notes: '',
+          publishedAt: null,
+          checkedAt,
+          error: null,
+          stage: 'idle',
+          downloadedBytes: 0,
+          totalBytes: 0,
+          percent: 0,
+          speedBps: 0,
+          downloadedPath: null,
+          verified: false,
+        });
       }
       if (!res.ok) throw Error(`GitHub API 返回 HTTP ${res.status}`);
       const release = await res.json();
       const latestVersion = String(release.tag_name || release.name || '').replace(/^v/i, '').trim();
       const hasUpdate = isNewerVersion(latestVersion, currentVersion);
-      const asset = pickReleaseAsset(release.assets, platform, arch);
+      const asset = pickInAppAsset(release.assets, platform, arch);
+      const manifestAsset = pickManifestAsset(release.assets, platform);
       const releaseUrl = isAllowedUpdateUrl(release.html_url) ? release.html_url : RELEASES_URL;
       const downloadUrl = asset && isAllowedUpdateUrl(asset.browser_download_url) ? asset.browser_download_url : null;
-      latestState = {
+      manifestUrl = manifestAsset && isAllowedUpdateUrl(manifestAsset.browser_download_url) ? manifestAsset.browser_download_url : null;
+      assetSize = Number(asset?.size) > 0 ? Number(asset.size) : 0;
+
+      let stage = hasUpdate ? 'available' : 'idle';
+      let downloadedPath = null;
+      let downloadedBytes = 0;
+      let percent = 0;
+      let verified = false;
+
+      if (hasUpdate && updatesDir && asset?.name) {
+        const safeName = path.basename(asset.name);
+        const cachedPath = path.join(updatesDir, safeName);
+        if (existsSync(cachedPath)) {
+          const expectedSha = await fetchExpectedSha512(safeName, AbortSignal.timeout(8000));
+          if (expectedSha) {
+            try {
+              const actualSha = await hashFileSha512(cachedPath);
+              if (actualSha === expectedSha) {
+                stage = 'ready';
+                downloadedPath = cachedPath;
+                downloadedBytes = assetSize;
+                percent = 100;
+                verified = true;
+              } else {
+                safeUnlink(cachedPath);
+              }
+            } catch {
+              safeUnlink(cachedPath);
+            }
+          }
+        }
+      }
+
+      return updateState({
         currentVersion,
         latestVersion: latestVersion || currentVersion,
         hasUpdate,
@@ -108,16 +432,280 @@ export function createUpdater({ currentVersion, platform = process.platform, arc
         publishedAt: release.published_at || null,
         checkedAt,
         error: null,
-      };
-      return latestState;
+        stage,
+        downloadedBytes,
+        totalBytes: assetSize,
+        percent,
+        speedBps: 0,
+        downloadedPath,
+        verified,
+        inAppSupported: Boolean(updatesDir && downloadUrl),
+      });
     } catch (error) {
-      latestState = { ...latestState, checkedAt, error: error.message || '检查更新失败' };
-      return latestState;
+      return updateState({
+        checkedAt,
+        stage: latestState.hasUpdate ? 'available' : 'error',
+        error: error.message || '检查更新失败',
+      });
     }
   }
 
-  function status() {
-    return { ...latestState };
+  async function download() {
+    if (activeDownloadPromise) return activeDownloadPromise;
+    if (!updatesDir) throw Error('当前环境未配置应用内更新目录');
+
+    activeDownloadPromise = (async () => {
+      if (!latestState.hasUpdate || !latestState.downloadUrl || !latestState.assetName) {
+        await check();
+      }
+      if (!latestState.hasUpdate) return status();
+      if (!latestState.downloadUrl || !latestState.assetName) {
+        throw Error('未找到适用于当前系统的安装包');
+      }
+      if (!isAllowedUpdateUrl(latestState.downloadUrl)) {
+        throw Error('无效的更新下载地址');
+      }
+
+      const safeName = path.basename(latestState.assetName);
+      if (!safeName || safeName === '.' || safeName === '..') {
+        throw Error('无效的安装包文件名');
+      }
+
+      mkdirSync(updatesDir, { recursive: true });
+      cleanupOldUpdates(safeName);
+
+      const finalPath = path.join(updatesDir, safeName);
+      const partPath = `${finalPath}.part`;
+
+      activeAbort = new AbortController();
+      const signal = activeAbort.signal;
+
+      updateState({
+        stage: 'downloading',
+        downloadedBytes: 0,
+        totalBytes: assetSize,
+        percent: 0,
+        speedBps: 0,
+        downloadedPath: null,
+        verified: false,
+        error: null,
+      });
+
+      const expectedShaPromise = fetchExpectedSha512(safeName, signal);
+
+      if (existsSync(finalPath)) {
+        const expectedSha = await expectedShaPromise;
+        if (expectedSha) {
+          try {
+            const actualSha = await hashFileSha512(finalPath);
+            if (actualSha === expectedSha) {
+              return updateState({
+                stage: 'ready',
+                downloadedBytes: assetSize,
+                totalBytes: assetSize,
+                percent: 100,
+                speedBps: 0,
+                downloadedPath: finalPath,
+                verified: true,
+                error: null,
+              });
+            }
+          } catch {
+            // re-download below
+          }
+        }
+        safeUnlink(finalPath);
+      }
+
+      safeUnlink(partPath);
+      let fileStream = null;
+
+      try {
+        const res = await fetchAllowed(latestState.downloadUrl, fetchImpl, {
+          headers: { 'User-Agent': `Order-Workbench/${currentVersion}` },
+          signal,
+        });
+        if (!res.ok) throw Error(`下载安装包失败（HTTP ${res.status}）`);
+
+        const headerLen = Number(res.headers?.get?.('content-length') || 0);
+        const totalBytes = headerLen > 0 ? headerLen : assetSize;
+        const hash = createHash('sha512');
+        fileStream = createWriteStream(partPath);
+
+        let downloadedBytes = 0;
+        const startedAt = Date.now();
+        let lastEmitAt = 0;
+
+        for await (const chunk of iterateBody(res)) {
+          if (signal.aborted) throw Object.assign(Error('已取消下载'), { name: 'AbortError' });
+          hash.update(chunk);
+          await writeChunk(fileStream, chunk);
+          downloadedBytes += chunk.length;
+          const now = Date.now();
+          if (now - lastEmitAt >= 150 || (totalBytes > 0 && downloadedBytes >= totalBytes)) {
+            lastEmitAt = now;
+            const elapsedSec = Math.max((now - startedAt) / 1000, 0.1);
+            const speedBps = Math.round(downloadedBytes / elapsedSec);
+            const percent = totalBytes > 0 ? Math.min(99, Math.round((downloadedBytes / totalBytes) * 100)) : 0;
+            updateState({
+              stage: 'downloading',
+              downloadedBytes,
+              totalBytes,
+              percent,
+              speedBps,
+            });
+          }
+        }
+
+        await closeStream(fileStream);
+        fileStream = null;
+
+        updateState({
+          stage: 'verifying',
+          downloadedBytes,
+          totalBytes: totalBytes || downloadedBytes,
+          percent: 99,
+          speedBps: 0,
+        });
+
+        const expectedSha = await expectedShaPromise;
+        const actualSha = hash.digest('base64');
+        if (expectedSha && actualSha !== expectedSha) {
+          safeUnlink(partPath);
+          throw Error('安装包完整性校验失败（SHA-512 不匹配），请重试');
+        }
+
+        safeUnlink(finalPath);
+        renameSync(partPath, finalPath);
+
+        return updateState({
+          stage: 'ready',
+          downloadedBytes,
+          totalBytes: totalBytes || downloadedBytes,
+          percent: 100,
+          speedBps: 0,
+          downloadedPath: finalPath,
+          verified: Boolean(expectedSha),
+          error: null,
+        });
+      } catch (error) {
+        if (fileStream) {
+          try {
+            fileStream.destroy();
+          } catch {
+            // ignore
+          }
+        }
+        safeUnlink(partPath);
+        const aborted = signal.aborted || error?.name === 'AbortError';
+        if (aborted) {
+          return updateState({
+            stage: 'available',
+            downloadedBytes: 0,
+            totalBytes: assetSize,
+            percent: 0,
+            speedBps: 0,
+            downloadedPath: null,
+            verified: false,
+            error: null,
+          });
+        }
+        updateState({
+          stage: 'error',
+          speedBps: 0,
+          error: error?.message || '更新下载失败',
+        });
+        throw error;
+      } finally {
+        activeAbort = null;
+        activeDownloadPromise = null;
+      }
+    })();
+
+    return activeDownloadPromise;
+  }
+
+  function cancelDownload() {
+    if (activeAbort) activeAbort.abort();
+    return updateState({
+      stage: latestState.hasUpdate ? 'available' : 'idle',
+      downloadedBytes: 0,
+      percent: 0,
+      speedBps: 0,
+      error: null,
+    });
+  }
+
+  function scheduleQuit() {
+    if (typeof quitApp !== 'function') return;
+    if (quitDelayMs <= 0) {
+      quitApp();
+      return;
+    }
+    const timer = setTimeout(() => {
+      quitApp();
+    }, quitDelayMs);
+    timer.unref?.();
+  }
+
+  async function installAndRestart() {
+    const filePath = latestState.downloadedPath;
+    if (latestState.stage !== 'ready' || !filePath || !existsSync(filePath)) {
+      throw Error('安装包尚未就绪，请先下载更新');
+    }
+
+    updateState({ stage: 'installing', error: null });
+
+    try {
+      if (platform === 'win32') {
+        const child = spawnImpl(filePath, [], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: false,
+        });
+        child?.unref?.();
+        scheduleQuit();
+        return { ok: true, mode: 'win-nsis', path: filePath };
+      }
+
+      if (platform === 'darwin') {
+        const appBundle = isPackaged ? detectMacAppBundle(appExecPath) : null;
+        let canSwapBundle = false;
+        if (appBundle && /\.zip$/i.test(filePath)) {
+          try {
+            accessSync(path.dirname(appBundle), fsConstants.W_OK);
+            canSwapBundle = true;
+          } catch {
+            canSwapBundle = false;
+          }
+        }
+        if (canSwapBundle && updatesDir) {
+          const scriptPath = path.join(updatesDir, 'apply-macos-update.sh');
+          writeFileSync(scriptPath, MACOS_UPDATE_SCRIPT, { mode: 0o700 });
+          const child = spawnImpl('/bin/sh', [scriptPath, String(pid), filePath, appBundle], {
+            detached: true,
+            stdio: 'ignore',
+          });
+          child?.unref?.();
+          scheduleQuit();
+          return { ok: true, mode: 'macos-zip-swap', path: filePath, appBundle };
+        }
+        if (openPath) {
+          await openPath(filePath);
+          return { ok: true, mode: 'open-file', path: filePath };
+        }
+        throw Error('无法自动替换当前目录的 macOS 应用，请手动打开下载的安装包');
+      }
+
+      if (openPath) {
+        await openPath(filePath);
+        return { ok: true, mode: 'open-file', path: filePath };
+      }
+      throw Error('当前系统暂不支持自动重启安装');
+    } catch (error) {
+      updateState({ stage: 'ready', error: error?.message || '启动安装程序失败' });
+      throw error;
+    }
   }
 
   async function openDownload(kind = 'asset') {
@@ -127,5 +715,5 @@ export function createUpdater({ currentVersion, platform = process.platform, arc
     return { ok: true, url: target };
   }
 
-  return { check, status, openDownload };
+  return { check, status, download, cancelDownload, installAndRestart, openDownload };
 }
