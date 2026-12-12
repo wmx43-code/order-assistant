@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { ArtworkListingError } from '../../lib/order-artwork.mjs';
-import { reviewedProductExample } from '../../lib/canva-editor.mjs';
+import { clearCanvaPageIndexCache, reviewedProductExample } from '../../lib/canva-editor.mjs';
 import { isCurrentShopArtwork } from '../../lib/canva-layout.mjs';
-import { missingShopCanvaMaterial } from '../../lib/shop-canva-project.mjs';
+import { findCanvaCause, isCanvaLoadError, missingCanvaCause, missingShopCanvaMaterial } from '../../lib/shop-canva-project.mjs';
 import { artworkProcessQuestion, artworkProcessReply } from '../sku/artwork-categories.mjs';
 import { startOrderAction, orderActionStep, prepareShipment, shipmentListings, shipmentCanvaProject, exportFiles, applyOrderRevision, submitConfirmedOrder, prepareShipmentConfirmation, canInterpretOrderReply, orderConfirmation, listingRetryOrderId, recordListingVerification, beginInscriptionCorrection, reviewShipmentInscription, inscriptionQuestion } from './order-actions.mjs';
 
@@ -50,9 +50,9 @@ export function batchArtworkProcessReply(batch,msg) {
 export function batchFailedRetryIds(batch,msg) {
   if (!batch || batch.kind!=='batch' || batch.action!=='ship' || msg?.attachments?.length || !msg?.text?.trim()) return [];
   const text=msg.text.normalize('NFKC').trim();
-  const isRetryCmd=/(?:重新出图|已补上(?:样式)?[,，\s]*重(?:试|新出图)|开始批量出图[,，\s]*订单)/u.test(text);
+  const isRetryCmd=/(?:重新出图|已补上?(?:样式|素材)?[,，\s]*重(?:试|新出图)|开始批量出图[,，\s]*订单)/u.test(text);
   if (!isRetryCmd) return [];
-  const failedIds=new Set((batch.orders||[]).filter(o=>o.status==='failed').map(o=>o.orderId));
+  const failedIds=new Set((batch.orders||[]).filter(o=>['failed','missing-material'].includes(o.status)).map(o=>o.orderId));
   if (!failedIds.size) return [];
   const mentioned=[...text.matchAll(/\b(\d{5,30})\b/g)].map(m=>m[1]);
   const matched=[...new Set(mentioned.filter(id=>failedIds.has(id)))];
@@ -207,7 +207,11 @@ async function renderItem(flow,history,workspace,signal,match,event,revision,rev
 
 function failureSummary(orders) {
   const failed=orders.filter(o=>o.status==='failed');
-  return failed.length?`失败 ${failed.length} 单（${failed.map(o=>`#${o.orderId} ${o.error}`).join('；')}）。`:'';
+  const missing=orders.filter(o=>o.status==='missing-material');
+  return [
+    missing.length?`待补素材 ${missing.length} 单（${idList(missing)}），请补齐后在对应订单上重试。`:'',
+    failed.length?`失败 ${failed.length} 单（${failed.map(o=>`#${o.orderId} ${o.error}`).join('；')}）。`:'',
+  ].filter(Boolean).join('\n\n');
 }
 
 export async function runOrderBatch({batch,history,workspace,signal,event,match,interpretReview,reviewInscription,reviewVisual,reviewPending,recordOrderWrite,onShipmentCheck,onArtworkStart,recheckOrderIds,retryOrderIds,correctInscription,worker=null}) {
@@ -245,13 +249,14 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
         say(`#${order.orderId} ${order.error}\n\n`);
         return;
       }
-      if (error?.missingStyle) {
-        const where = error.designName ? `Canva 设计《${error.designName}》里` : 'Canva 里';
-        const what = error.sku || '该商品';
-        const detail = error.diagnostic ? `（详情：${error.diagnostic}）` : '';
-        order.status='failed';
-        order.error=`缺少样式：${where}还没有 ${what} 的对应样例${detail}，请补上后重试`;
-        say(`#${order.orderId} ${what} 缺少样式：${where}还没有该商品的对应样例（或字体/图案表）${detail}，请补上到 Canva 模板后再重试。\n\n`);
+      const missing=ship && missingCanvaCause(error);
+      if (missing) {
+        const where = missing.designName ? `Canva 设计《${missing.designName}》里` : 'Canva 里';
+        const what = missing.sku || order.items?.[order.index]?.sku || '该商品';
+        const detail = missing.diagnostic ? `（${missing.diagnostic}）` : '';
+        order.status='missing-material';
+        order.error=missing.missingStyle ? `${where}还没有 ${what} 对应的样例、字体或图案${detail}，请补充后重试` : missing.message;
+        say(`#${order.orderId} ${what} 待补素材：${order.error}\n\n`);
         return;
       }
       order.status='failed';order.error=error.message;say(`#${order.orderId} 失败：${order.error}\n\n`);
@@ -342,9 +347,10 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
         try { await renderItem(order,history,workspace,signal,match,event,false,reviewVisual,worker,sharedListings); break; }
         catch(error){
           signal.throwIfAborted();
-          if (error instanceof ArtworkListingError || error?.missingStyle) throw error;
+          if (error instanceof ArtworkListingError || missingCanvaCause(error)) throw error;
           const stageName=stages[order.stage]||'生成预览';
-          const retryable=tries<1 && /未就绪|超时|尚未加载|透明背景|连接已中断|未到达指定页面|未切换至第/.test(error.message);
+          const retryable=tries<1 && !findCanvaCause(error,e=>e.canvaReadRetried || e.code==='CANVA_CREATION_UNCERTAIN') &&
+            (isCanvaLoadError(error)||/透明背景/.test(error.message));
           if(!retryable)throw Error(`${stageName}失败（第 ${order.index+1} 件）：${error.message}`);
           say(`#${order.orderId} 第 ${order.index+1} 件在「${stageName}」遇到瞬时异常（${error.message}），重试一次。\n\n`);
         }
@@ -404,7 +410,7 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
     }
     const question=shipmentQuestion();
     if(question)return ask('final',[failureSummary(orders),question].filter(Boolean).join('\n\n'));
-    return ask('done',orders.some(o=>['artwork-process','inscription','listing-retry'].includes(o.status)) ? failureSummary(orders) : `成功 0 单。${failureSummary(orders)}`);
+    return ask('done',orders.some(o=>['artwork-process','inscription','listing-retry','missing-material'].includes(o.status)) ? failureSummary(orders) : `成功 0 单。${failureSummary(orders)}`);
   }
   if(!canInterpretOrderReply(batch,msg,history))return;
   const retrySave=retryableJpgOrder(batch,msg);
@@ -417,10 +423,16 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
     ? (retryOrderIds?.length ? retryOrderIds : batchFailedRetryIds(batch, msg))
     : [];
   if (retryFailed.length) {
-    const targets = orders.filter(o => o.status === 'failed' && retryFailed.includes(o.orderId));
+    const targets = orders.filter(o => ['failed','missing-material'].includes(o.status) && retryFailed.includes(o.orderId));
     if (targets.length) {
       for (const order of targets) {
         const previous={...order};
+        if(order.status==='missing-material'){
+          clearCanvaPageIndexCache(order.projectCards || []);
+          delete order.preview;
+          delete order.selectedTemplate;
+          delete order.reviewed;
+        }
         delete order.error;
         delete order.status;
         delete order.localArtworkChecked;

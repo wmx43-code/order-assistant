@@ -570,7 +570,7 @@ export function ShopSettingsPanel({ api, envId }: { api: AgentApi; envId: string
             添加 Canva 项目
           </button>
         </div>
-        <p className="hint" id="shop-project-hint">出货出图时会依次在这些 Canva 项目里找素材，全部找不到时会提醒你缺少样式。</p>
+        <p className="hint" id="shop-project-hint">出图时会依次在这些 Canva 项目里找素材。缺少素材的订单会标为「待补素材」，补齐后可单独重试。</p>
         <label htmlFor="shop-engraving-semantics">刻字语义配置</label>
         <textarea id="shop-engraving-semantics" aria-describedby="shop-engraving-hint" value={semantics} rows={5}
           className="w-full resize-y rounded-md border border-line bg-sidebar px-2 py-1.5"

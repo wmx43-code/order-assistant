@@ -337,6 +337,14 @@ export function createReviewWorkflow({makeApi=createReviewApi, check=checkPairin
     return state;
   }
   return {
+    cancelSession(sessionId) {
+      if (!sessionId) throw Error('请指定审核会话');
+      return queue(async () => {
+        for (const [id,state] of cards) {
+          if (state.sessionId===sessionId && state.card.packages.some(p=>['ready','pending'].includes(p.status))) cards.delete(id);
+        }
+      });
+    },
     reviewShop({shop, envId, orderId, packageIds, dryRun=false, sessionId=null, signal, boundMerchant, recordOrderWrite}={}) {
       if (orderId!==undefined && (typeof orderId!=='string' || !/^\d{5,30}$/.test(orderId))) throw Error('请指定有效的 Etsy 订单号');
       if (typeof dryRun !== 'boolean' || !String(shop || '').trim()) throw Error('请指定店铺和有效的 dryRun');

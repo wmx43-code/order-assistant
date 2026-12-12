@@ -558,6 +558,45 @@ test('管家派单 IPC', async t => {
     assert.equal((await api.automations.runNow(daily.id)).ok,true);
     assert.equal((await children()).length,9);
     assert.equal(runs,5);
+    const target=tasks.find(t=>t.taskMeta.orderIds.includes('10002'));
+    assert.ok(target.managerState.canStop);
+    await assert.rejects(async()=>api.manager.stopTask(owner.id,target.id,true),/只能按成员/);
+    const one=await api.manager.stopTask(owner.id,target.id,false);
+    assert.deepEqual(one.stoppedTasks.map(s=>s.sessionId),[target.id]);
+    const remaining=await api.manager.inbox(owner.id);
+    assert.ok(!remaining.some(r=>r.childId===target.id));
+    assert.ok(remaining.some(r=>r.childId===tasks.find(t=>t.id!==target.id).id));
+    await api.manager.stopTask(owner.id,parent.id,true);
+    assert.equal((await api.manager.inbox(owner.id)).length,0);
+    orderIds=['10002'];
+    prepareBatch=async ({batch})=>{
+      batch.stage='done';
+      batch.orders[0].status='missing-material';
+    };
+    assert.equal((await api.automations.runNow(daily.id)).ok,true);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal((await children()).length,10);
+    assert.equal((await api.manager.inbox(owner.id))[0].statusText,'待补素材');
+    assert.equal((await api.automations.runNow(daily.id)).ok,true);
+    assert.equal((await children()).length,10);
+    const [{childId}]=await api.manager.inbox(owner.id);
+    let retried;
+    prepareBatch=async ({batch,retryOrderIds})=>{
+      retried=retryOrderIds;
+      batch.orders[0].status='ready';
+      batch.stage='samples';
+    };
+    const done=Promise.withResolvers();
+    const off=api.onEvent(e=>{
+      if(e.sessionId===childId && ['done','error'].includes(e.type))done.resolve(e);
+    });
+    try {
+      await api.send(childId,'#10002 已补素材，重试',{managerId:owner.id});
+      const terminal=await done.promise;
+      assert.equal(terminal.type,'done',terminal.message);
+      assert.deepEqual(retried,['10002']);
+      assert.equal((await api.manager.inbox(owner.id))[0].statusText,'待保存 JPG');
+    } finally {off();}
     await api.automations.remove(daily.id);
   });
 });

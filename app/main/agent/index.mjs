@@ -6,6 +6,7 @@ import path from 'node:path';
 import { defaultWorkspace, workspacePath } from '../workspace.mjs';
 import { maxAttachments, maxFileSize } from '../attachments.mjs';
 import sharp from 'sharp';
+import { isCanvaLoadError, missingCanvaCause } from '../../../lib/shop-canva-project.mjs';
 import { shopFolderName, shopWorkspaceFolder } from '../../shops/cache.mjs';
 import { boundShopIdentity, dispatchTool, dispatchBatchTool, membersTool, stopMemberTool, shopControlTools, matchesShopName, setShopsTool, shopAliasInstruction } from '../manager.mjs';
 import { isArtTask, manageAutomationTool } from '../automations.mjs';
@@ -309,10 +310,10 @@ export async function runTurn({session,settings,signal,event,commitCompaction,lo
     }
   }
   const pending = specialist || manager ? undefined : session.orderAction;
-  const retryClosedBatch = pending?.kind==='batch' && pending.stage==='done' && !delegated && !automation && !attachmentInput && !readOnly &&
+  const retryClosedBatch = pending?.kind==='batch' && !pending.stoppedAt && pending.stage==='done' && !delegated && !automation && !attachmentInput && !readOnly &&
     (batchListingRetry(pending,user,history) ||
       canInterpretOrderReply(pending,user,history) && batchDirectSampleApproveIds(pending,user).length>0 ||
-      /^(?:#?\d{5,30}[、,，\s]+)*#?\d{5,30}\s*(?:已补上样式[,，\s]*)?重新出图[。！! ]*$/u.test(text) &&
+      /^(?:#?\d{5,30}[、,，\s]+)*#?\d{5,30}\s*(?:已补上?(?:样式|素材)[,，\s]*重(?:试|新出图)|重新出图)[。！! ]*$/u.test(text) &&
       canInterpretOrderReply(pending,user,history) && batchFailedRetryIds(pending,user).length>0);
   let flow = pending?.stage === 'done' && !retryClosedBatch ? undefined : pending;
   let batch = flow?.kind === 'batch';
@@ -515,7 +516,7 @@ export async function runTurn({session,settings,signal,event,commitCompaction,lo
                 const out=await pending;
                 return {ok:true,data:out.summary,images:(out.images||[]).map(url=>({mimeType:url.slice(5,url.indexOf(';')),data:url.slice(url.indexOf(',')+1)}))};
               } catch (err) {
-                stepErrors.push(err?.message || String(err));
+                stepErrors.push(err);
                 throw err;
               }
             }}),comparison).catch(error=>{if(timeout.aborted&&!signal.aborted)throw Error('Etsy 和 Canva 原图比对超时，请重试');throw error;});
@@ -530,15 +531,19 @@ export async function runTurn({session,settings,signal,event,commitCompaction,lo
       if (order.stage === 'exampleApproval') return;
       const diagParts = [];
       if (bestRunInfo?.inspectedTemplates?.size) diagParts.push(`已查项目：${[...bestRunInfo.inspectedTemplates].join('、')}`);
-      if (bestRunInfo?.stepErrors?.length) diagParts.push(`最近报错：${bestRunInfo.stepErrors.at(-1).slice(0, 120)}`);
+      if (bestRunInfo?.stepErrors?.length) diagParts.push(`最近报错：${String(bestRunInfo.stepErrors.at(-1).message).slice(0, 120)}`);
       if (bestRunInfo?.modelText) diagParts.push(`模型结论：${bestRunInfo.modelText.slice(0, 140)}`);
       if (diagParts.length) order.matchDiagnostic = diagParts.join('；');
-      if (bestRunInfo?.stepErrors?.some(msg => /未就绪|超时|连接已中断/.test(msg))) {
-        throw Error(`Canva 模板加载超时或中断（${bestRunInfo.stepErrors.at(-1)}），请重试`);
-      }
+      const loadError=bestRunInfo.stepErrors.find(isCanvaLoadError);
+      if(loadError)throw loadError;
+      const missing=bestRunInfo.stepErrors.find(missingCanvaCause);
+      if(missing)throw missing;
+      if (bestRunInfo.inspectedTemplates.size && /(?:找不到|没找到|未找到|缺少|缺失).{0,24}(?:样例|图案|字体|素材|样式)/u.test(bestRunInfo.modelText))return;
       if(!bestRunInfo.stepErrors.length && bestRunInfo.modelText) {
         throw Error('图表比对未提交可验证的编号，请核对 Listing 的项目、页码和对应编号。'+order.matchDiagnostic);
       }
+      if(bestRunInfo.stepErrors.length)throw bestRunInfo.stepErrors.at(-1);
+      throw Error('图表比对没有返回可核实的结果，请重试。');
     }
     async function interpretReview({stage,action,candidates,lastRevisedOrderId,history,userText,signal}){
       const instruction=`你是订单确认与改图意图理解器。本轮不要调用任何工具，只输出一个合法 JSON 对象（不要 markdown 代码块或多余说明）：
@@ -857,7 +862,7 @@ export async function runTurn({session,settings,signal,event,commitCompaction,lo
         } else if (name === membersTool.name) {
           result = shopMembers(args?.shop === undefined ? undefined : catalogShop(args.shop));
         } else if (name === stopMemberTool.name) {
-          result = stopShopMember(catalogShop(args?.shop),args.shopRole);
+          result = await stopShopMember(catalogShop(args?.shop),args.shopRole,args.sessionId);
         } else if (name === dispatchBatchTool.name) {
           if (!Array.isArray(args?.tasks) || args.tasks.length < 1 || args.tasks.length > 20) throw Error('请选择 1 到 20 个成员任务');
           result = await Promise.all(args.tasks.map(async task=>{

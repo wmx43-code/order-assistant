@@ -114,7 +114,7 @@ function extractWorkerLabel(text: string): string | undefined {
 function extractSku(text: string): string | undefined {
   const patterns = [
     /^#\d{5,30}\s*·\s*([A-Za-z0-9][A-Za-z0-9_-]{2,})/,
-    /^#\d{5,30}\s+(?:第\s*\d+\s*件\s+)?([A-Za-z][A-Za-z0-9_-]{2,})\s+(?:刻字待确认|工艺待确认|缺少样式)/,
+    /^#\d{5,30}\s+(?:第\s*\d+\s*件\s+)?([A-Za-z][A-Za-z0-9_-]{2,})\s+(?:刻字待确认|工艺待确认|缺少样式|待补素材)/,
     /^- #\d{5,30}(?:\s+第\s*\d+\s*件)?[：:]\s*([A-Za-z][A-Za-z0-9_-]{2,})\b/,
   ]
   for (const re of patterns) {
@@ -198,9 +198,9 @@ function inferStatus(box: OrderBox, active: boolean): { status: OrderBoxStatus; 
       continue
     }
     // Detail entries determine authoritative status
-    if (/缺少样式|里没找到 .* 可核实样例|没找到 .* 可核实刻字样例|请补上/.test(clean)) {
+    if (/待补素材|缺少样式|里没找到 .* 可核实样例|没找到 .* 可核实刻字样例|请补上/.test(clean) && !/net::ERR_|未加载|超时|连接已中断/.test(clean)) {
       status = 'waiting'
-      statusText = '缺少样式，请补上'
+      statusText = '待补素材'
       pendingAction = 'missing-style'
     } else if (/^失败[：:]/.test(clean)) {
       status = 'failed'
@@ -427,7 +427,7 @@ function buildOrderTurn(id: string, user: ChatLine | undefined, responses: ChatL
             if (box.entries.some((e) => e.kind === 'detail' && e.text === para)) {
               continue
             }
-            const tone: 'normal' | 'warning' | 'error' = /缺少样式|里没找到 .* 可核实样例|没找到 .* 可核实刻字样例/.test(clean)
+            const tone: 'normal' | 'warning' | 'error' = /待补素材|缺少样式|里没找到 .* 可核实样例|没找到 .* 可核实刻字样例/.test(clean)
               ? 'warning'
               : /^失败[：:]/.test(clean)
                 ? 'error'

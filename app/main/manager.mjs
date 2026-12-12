@@ -49,8 +49,11 @@ export const membersTool = {
   inputSchema:{type:'object',additionalProperties:false,properties:{shop:shopTarget}},
 };
 export const stopMemberTool = {
-  name:'stopShopMember', description:'打断指定下属成员进行中或排队的对话任务。仅当用户要求打断时调用。只取消任务及其仍在等待的工具调用。',
-  inputSchema:{type:'object',required:['shop','shopRole'],additionalProperties:false,properties:{shop:shopTarget,shopRole:roleTarget}},
+  name:'stopShopMember', description:'仅当用户明确要求停止时调用。结束所辖成员运行、排队及等待用户处理的订单流程，包含其子任务。指定 sessionId 则仅停止该会话。保留记录，不确认订单，不撤销已执行的操作。',
+  inputSchema:{type:'object',required:['shop','shopRole'],additionalProperties:false,properties:{
+    shop:shopTarget,shopRole:roleTarget,
+    sessionId:{type:'string',description:'只停止一个任务时填 getShopMembers 返回的 tasks[].sessionId 或成员自身的 childId。'},
+  }},
 };
 export const shopControlTools = [dispatchTool,dispatchBatchTool,membersTool,stopMemberTool];
 
@@ -62,7 +65,7 @@ export const setShopsTool = {
 };
 
 export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, shopInfo = ()=>null,
-  isRunning = ()=>false, hasWaves = ()=>false, interrupt = ()=>{}, hasReviewCard = ()=>false }) {
+  isRunning = ()=>false, hasWaves = ()=>false, interrupt = ()=>{}, hasReviewCard = ()=>false, closeReviews = ()=>{} }) {
   const queue = [], active = new Set(), pending = new Map(), permissions = new Map();
   const forSession = id => [...pending.values()].filter(p => id === undefined || p.managerId === id || p.childId === id);
   const children = manager => [...store.sessions.values()].filter(s => s.shop && !s.taskParentId && s.parentId === manager.id && manager.managedShops.includes(s.shop.envId));
@@ -100,7 +103,7 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
   function taskState(s) {
     const meta = s.taskMeta;
     const flow = s.orderAction;
-    const currentOrders = !s.taskParentId && flow?.stage==='done' ? [] : flow?.orders || (flow?.orderId ? [flow] : []);
+    const currentOrders = flow?.stoppedAt || (!s.taskParentId && flow?.stage==='done' && !needsMaterial(flow)) ? [] : flow?.orders || (flow?.orderId ? [flow] : []);
     const orders = currentOrders.map(({orderId,status,stage,error})=>({
       orderId,status,stage,...(error && {error:String(error).slice(0,300)}),
     }));
@@ -109,6 +112,8 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
     if (isRunning(s.id)) return state('running','工作中');
     if (hasReviewCard(s.id)) return state('waiting','待确认审核');
     if (forSession(s.id).some(task=>task.item.status==='queued')) return state('queued','排队中');
+    if (flow?.stoppedAt || s.lastTurn?.error==='已停止' && !waitingForUser(s)) return state('done','已停止');
+    if (needsMaterial(flow)) return state('waiting','待补素材');
     if (meta?.status === 'queued') return state('queued',meta.statusText || '排队中');
     if (meta?.status === 'failed') return state('failed',meta.statusText || '失败');
     if (meta?.status === 'waiting') return state('waiting',meta.statusText || '待确认');
@@ -128,8 +133,11 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
       workerLabel:s.taskMeta?.workerLabel,updatedAt:s.taskMeta?.updatedAt || s.lastTurn?.updatedAt || s.createdAt,
       ...(s.lastTurn && {lastResult:{summary:String(s.lastTurn.summary || '').slice(-600),error:s.lastTurn.error}})};
   }
+  function needsMaterial(flow) {
+    return !flow?.stoppedAt && flow?.orders?.some(o=>o.status==='missing-material');
+  }
   function waitingForUser(child) {
-    return (child.orderAction && child.orderAction.stage !== 'done') || hasReviewCard(child.id) ||
+    return (child.orderAction && child.orderAction.stage !== 'done') || needsMaterial(child.orderAction) || hasReviewCard(child.id) ||
       resolveShopRole(child.shopRole).awaitingUser?.(child);
   }
   function lastChildResult(child, running) {
@@ -195,7 +203,7 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
         const remaining = new Set(ids);
         for (const s of store.sessions.values()) {
           if (s.taskParentId !== child.id || !owns(manager,s) || s.orderAction?.action !== 'ship') continue;
-          if (!isRunning(s.id) && s.orderAction.stage === 'done' && s.taskMeta?.status !== 'waiting') continue;
+          if (!isRunning(s.id) && s.orderAction.stage === 'done' && s.taskMeta?.status !== 'waiting' && !needsMaterial(s.orderAction)) continue;
           const matches = (s.orderAction.orders || []).filter(o => remaining.delete(o.orderId)).map(o => o.orderId);
           if (matches.length) reused.set(s.id,matches);
         }
@@ -203,7 +211,7 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
       }
       try {
         taskSignal.throwIfAborted();
-        if (child.orderAction && child.orderAction.stage !== 'done') throw Error('该店订单流程正在等待用户处理，请先在管家「店铺任务」中处理原任务');
+        if (child.orderAction && child.orderAction.stage !== 'done') throw Error('该店订单流程正在等待用户处理。可在管家「店铺任务」继续原任务。用户明确要求停止旧任务时，先用 stopShopMember 结束原流程再派单。');
         const queryOnly = readOnly === true || Boolean(automation && !prepareAction && !isArtTask(automation));
         summary = await runChild(child.id, text, taskSignal, queryOnly, {prepareAction,orderIds,taskId,automation,displayName:item.shop.displayName,
           ...(prepareAction === 'ship' && {unassignedOrders})});
@@ -278,17 +286,63 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
         orders:taskState(child).orders, tasks:nested, ...(lastResult && {lastResult}) };
     });
   }
-  function stopMember(managerId, shop, shopRole) {
+  function canStop(s) {
+    return isRunning(s.id) || forSession(s.id).length > 0 || hasReviewCard(s.id) ||
+      !!(s.orderAction && !s.orderAction.stoppedAt && (s.orderAction.stage !== 'done' || needsMaterial(s.orderAction) || s.taskMeta?.status === 'waiting')) ||
+      (s.shopRole === 'shipper' && ['queued','running'].includes(s.taskMeta?.status));
+  }
+  function stopMember(managerId, shop, shopRole, sessionId) {
     const manager = getManager(managerId);
     if (typeof shopRole !== 'string') throw Error('请指定店铺成员角色');
     const role = resolveShopRole(shopRole);
     const child = findChild(manager,ownedShop(manager,shop),role);
     if (!child) throw Error(`该店铺未添加${role.name}`);
-    const tasks = forSession(child.id);
-    const stopped = isRunning(child.id) || hasWaves(child.id) || tasks.length > 0;
-    for (const task of tasks) task.controller.abort();
-    if (stopped) interrupt(child.id);
-    return {ok:true,stopped,childId:child.id,shopRole:role.id,roleName:role.name};
+    const family = [child,...[...store.sessions.values()].filter(s=>s.taskParentId===child.id && owns(manager,s))];
+    const targets = sessionId === undefined ? family : family.filter(s=>s.id===sessionId);
+    if (!targets.length) throw Error('该任务不属于指定店铺成员，请刷新任务列表');
+    const group = sessionId === undefined && hasWaves(child.id);
+    const selected = targets.filter(s=>canStop(s) || (s===child && group));
+    return stopSelected(manager,selected,group).then(stoppedTasks=>({
+      ok:true,stopped:stoppedTasks.length>0,childId:child.id,shopRole:role.id,roleName:role.name,stoppedTasks,
+    }));
+  }
+  async function stopSelected(manager,selected,group) {
+    // Signal the entire selection before awaiting any worker, including not-yet-started waves.
+    const stops = selected.map(s=>{
+      for (const task of forSession(s.id)) task.controller.abort();
+      if (s.taskMeta?.status==='queued' && s.orderAction) s.orderAction.stoppedAt=Date.now();
+      return interrupt(s.id,group && !s.taskParentId);
+    });
+    await Promise.all(stops);
+    const stoppedTasks=[];
+    for (const s of selected) {
+      if (store.sessions.get(s.id)!==s || !owns(manager,s)) continue;
+      if (hasReviewCard(s.id)) await closeReviews(s.id);
+      const flow=s.orderAction, now=Date.now();
+      const closing=flow && (flow.stage!=='done' || needsMaterial(flow) || s.taskMeta?.status==='waiting');
+      const orderIds=closing ? (flow.orders || [flow]).map(o=>o.orderId).filter(Boolean) : [];
+      if (closing) {
+        flow.stage='done';
+        flow.stoppedAt=now;
+        delete flow.askedIn;
+      }
+      if (s.taskParentId && s.shopRole==='shipper') {
+        s.taskMeta={...s.taskMeta,status:'done',statusText:'已停止',updatedAt:now};
+      }
+      const text = orderIds.length ? `管家已停止本批次操作（${orderIds.map(id=>'#'+id).join('、')}）。已完成的操作和文件保留。` : '管家已停止当前任务。';
+      const message={id:randomUUID(),role:'assistant',text,ts:now};
+      s.history.push(message);
+      s.lastTurn={summary:text,error:closing ? null : '已停止',updatedAt:now};
+      store.save(s);
+      finishChildTurn(s);
+      stoppedTasks.push({sessionId:s.id,orderIds});
+      emit(s.id,{type:'managed-stop',message});
+    }
+    if (stoppedTasks.length) {
+      itemsChanged(manager.id);
+      emit(null,{type:'sessions-changed'});
+    }
+    return stoppedTasks;
   }
   function items(managerId) {
     const manager = getManager(managerId);
@@ -335,7 +389,10 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
     if (!manager || !flow?.taskId) return;
     const receipt = manager.history.findLast(m=>m.shopReceipt?.taskId === flow.taskId)?.shopReceipt;
     if (receipt?.item?.status !== 'needs-user') return;
-    if (flow.stage === 'done') receipt.item.status = flow.orders?.some(o=>o.status==='failed') ? 'failed' : 'done';
+    if (flow.stoppedAt) {
+      receipt.item.status='done';
+      receipt.item.statusText='已停止';
+    } else if (flow.stage === 'done') receipt.item.status = flow.orders?.some(o=>o.status==='failed') ? 'failed' : 'done';
     receipt.item.updatedAt = Date.now();
     store.save(manager);
   }
@@ -348,7 +405,7 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
     task.item.status = requests.size ? 'needs-user' : 'running';
     task.item.updatedAt = Date.now(); itemsChanged(task.managerId);
   }
-  return { dispatch, items, members, taskState, assertTarget, stopMember, finishChildTurn, permissionState,
+  return { dispatch, items, members, taskState, assertTarget, stopMember, canStop, finishChildTurn, permissionState,
     needsPermission:id=>permissions.has(id), busy: id => forSession(id).length > 0,
     shopBusy: envId => [...pending.values()].some(task => task.item.shop.envId === envId),
     stop(id) { for (const p of forSession(id)) p.controller.abort(); } };

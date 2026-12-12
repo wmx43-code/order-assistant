@@ -10,6 +10,7 @@ import { shopArtworkLayoutVersion } from '../../lib/canva-layout.mjs';
 import { ArtworkListingError } from '../../lib/order-artwork.mjs';
 import { readShopSettings } from '../shops/shop-settings.mjs';
 import { listingVerificationEntries } from './order-actions.mjs';
+import { missingShopCanvaMaterial } from '../../lib/shop-canva-project.mjs';
 import { planListingWaves, formatBatchDispatchSummary } from './batch-planner.mjs';
 
 const batchHref = new URL('./order-batch.mjs', import.meta.url).href;
@@ -63,6 +64,71 @@ function installShipMocks(calls) {
 function runShip(batch, history, events, reviewInscription, correctInscription) {
   return runOrderBatch({ batch, history, workspace: 'workspace', signal: new AbortController().signal, event: e => events.push(e), match: async () => {}, interpretReview: async () => ({ actions: [] }), reviewInscription, correctInscription });
 }
+
+test('缺少图案等补充，重试只处理目标订单且不重画已成功的订单',async()=>{
+  const batch=shipBatch(['51001','51002']), calls=[], events=[];
+  installShipMocks(calls);
+  const step=globalThis.batchStep;
+  globalThis.batchStep=async flow=>{
+    if(flow.orderId==='51001' && flow.stage==='listingApproval'){
+      const cause=missingShopCanvaMaterial({projectShop:'Demo',template:'Kitchen'},flow.items[0],'图案表 2 号');
+      throw Error('Listing 固定页读取失败',{cause});
+    }
+    return step(flow);
+  };
+  const history=[{role:'user',id:'start',text:'开始批量出图，订单 51001、51002。'}];
+  await runShip(batch,history,events);
+  const output=events.map(e=>e.text).join('');
+  assert.deepEqual(batch.orders.map(o=>o.status),['missing-material','ready']);
+  assert.match(output,/#51001 SCOOP 待补素材.*Kitchen.*图案表 2 号/);
+  assert.doesNotMatch(output,/失败/);
+  calls.length=0;
+  globalThis.batchStep=step;
+  history.push({role:'user',id:'retry',text:'#51001 已补素材，重试'});
+  await runShip(batch,history,events);
+  assert.deepEqual(batch.orders.map(o=>o.status),['ready','ready']);
+  assert.ok(calls.length && calls.every(([,id])=>id==='51001'));
+});
+
+test('网络和未加载异常各自动重试一次，持久故障不提示补素材',async()=>{
+  for(const reason of ['net::ERR_CONNECTION_CLOSED','net::ERR_TIMED_OUT','net::ERR_NETWORK_CHANGED','Canva 订单设计未加载']){
+    const batch=shipBatch(['51003']), events=[];
+    installShipMocks([]);
+    const step=globalThis.batchStep;
+    let attempts=0;
+    globalThis.batchStep=async flow=>{
+      if(flow.stage==='listingApproval' && (++attempts===1||reason.includes('NETWORK_CHANGED'))){
+        throw missingShopCanvaMaterial({projectShop:'Demo',template:'Kitchen'},flow.items[0],'图案表',Error(reason));
+      }
+      return step(flow);
+    };
+    await runShip(batch,[{role:'user',id:'start',text:'开始批量出图，订单 51003。'}],events);
+    assert.equal(attempts,2);
+    assert.equal(batch.orders[0].status,reason.includes('NETWORK_CHANGED')?'failed':'ready');
+    assert.doesNotMatch(events.map(e=>e.text).join(''),/补素材|请补充|缺少样式/);
+  }
+});
+
+test('单独缺图案时不报失败或零成功，画布创建结果不明确时不重放',async()=>{
+  for(const uncertain of [false,true]){
+    const batch=shipBatch(['51004']),events=[];
+    installShipMocks([]);
+    let attempts=0;
+    globalThis.batchStep=async flow=>{
+      attempts++;
+      if(uncertain)throw Object.assign(Error('Canva 新画布状态待核实：net::ERR_TIMED_OUT'),{code:'CANVA_CREATION_UNCERTAIN'});
+      throw missingShopCanvaMaterial({projectShop:'Demo',template:'Kitchen'},flow.items[0],'图案表 3 号');
+    };
+    await runShip(batch,[{role:'user',id:'start',text:'开始批量出图，订单 51004。'}],events);
+    assert.equal(attempts,1);
+    const text=events.map(e=>e.text).join('');
+    if(uncertain)assert.match(text,/新画布状态待核实/);
+    else{
+      assert.match(text,/待补素材 1 单/);
+      assert.doesNotMatch(text,/失败|成功 0/);
+    }
+  }
+});
 
 test('下载失败单明确重试保存时只导出已确认的样品，不重画、不发货、不动其它订单',async t=>{
   globalThis.batchTestExports=[];

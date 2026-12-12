@@ -86,6 +86,7 @@ api.automations = {
   onChanged: callback => subscribe('automations:changed',callback),
 };
 api.manager = {
+  stopTask: (managerId,sessionId,includeChildren) => ipcRenderer.invoke('agent:stopManagerTask',managerId,sessionId,includeChildren),
   inbox: managerId => ipcRenderer.invoke('agent:managerInbox',managerId),
   review: (managerId,childId,id,action,payload) => ipcRenderer.invoke('agent:managerReview',managerId,childId,id,action,payload),
   items: managerId => ipcRenderer.invoke('agent:managerItems', managerId),

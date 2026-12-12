@@ -23,13 +23,41 @@ function taskRow(w: Workbench, s: Session) {
   return {id:s.id, title, detail, status, statusText}
 }
 
-function TaskRow({ row, open }: { row: ReturnType<typeof taskRow>; open: (id: string) => void }) {
+function TaskRow({ w, row, open }: { w: Workbench; row: ReturnType<typeof taskRow>; open: (id: string) => void }) {
+  const [stopping,setStopping] = useState(false)
+  const [confirm,setConfirm] = useState(false)
+  const group = w.managed.some(s => s.taskParentId === row.id && s.managerState?.canStop)
+  const canStop = group || w.managed.find(s => s.id === row.id)?.managerState?.canStop
+  const stopTask = w.api?.manager?.stopTask
+  async function stop() {
+    if (!stopTask || stopping) return
+    if (!confirm) { setConfirm(true); return }
+    setStopping(true)
+    try {
+      const result = await stopTask(w.rootId, row.id, group)
+      await w.refresh()
+      w.refreshInbox()
+      w.setNotice(result.stopped ? '任务已停止，已完成的操作和文件保留。' : '任务已结束。')
+    } catch (error) {
+      w.setNotice(error instanceof Error ? error.message : String(error))
+    } finally {
+      setStopping(false)
+      setConfirm(false)
+    }
+  }
   return (
-    <button type="button" className="managed-task-row" onClick={() => open(row.id)}>
-      <span>{row.title}{row.detail && <small>{row.detail}</small>}</span>
-      <span data-state={row.status}>{row.statusText}</span>
-      <ChevronRight />
-    </button>
+    <div className="managed-task-line">
+      <button type="button" className="managed-task-row" onClick={() => open(row.id)}>
+        <span>{row.title}{row.detail && <small>{row.detail}</small>}</span>
+        <span data-state={row.status}>{row.statusText}</span>
+        <ChevronRight />
+      </button>
+      {canStop && stopTask && <button type="button" className="managed-task-stop" disabled={stopping}
+        title={group ? '停止该成员和下属任务，保留已完成的操作和文件' : '结束当前任务并取消未处理的确认卡'}
+        onClick={stop} onBlur={() => setConfirm(false)} onKeyDown={e=>{if(e.key==='Escape')setConfirm(false)}}>
+        {stopping ? '停止中…' : (confirm ? '确认停止' : '停止') + (group ? '整组' : '')}
+      </button>}
+    </div>
   )
 }
 
@@ -64,7 +92,7 @@ export function ManagerTasks({ w }: { w: Workbench }) {
         <input type="search" value={query} aria-label="搜索店铺任务" placeholder="搜索店铺、角色、订单号或状态"
           onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') setOpen(false) }} />
         <div className="managed-list">
-          {visible.map(row => <TaskRow key={row.id} row={row} open={choose} />)}
+          {visible.map(row => <TaskRow key={row.id} w={w} row={row} open={choose} />)}
           {!visible.length && <p className="empty-small">{query ? '未找到匹配任务' : '暂无所辖店铺成员或任务'}</p>}
         </div>
       </>}
@@ -94,7 +122,7 @@ export function ManagerReceipt({ w, receipt, text }: {
   return (
     <div className="managed-receipt">
       <strong>{parent ? taskRow(w,parent).title : '店铺任务'} · 已分配 {tasks.length} 个任务</strong>
-      {live.map(s => <TaskRow key={s.id} row={taskRow(w,s)} open={w.openManaged} />)}
+      {live.map(s => <TaskRow key={s.id} w={w} row={taskRow(w,s)} open={w.openManaged} />)}
       {live.length < tasks.length && <small>部分任务已移除或已转交其他管家</small>}
     </div>
   )

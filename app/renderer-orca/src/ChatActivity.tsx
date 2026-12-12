@@ -116,7 +116,7 @@ function actionsForOrder(box: OrderBox): QuickAction[] {
         { label: '重新核对', reply: `#${id} 重新核对` },
       ]
     case 'missing-style':
-      return [{ label: '已补上样式，重新出图', shortLabel: '已补上，重试', primary: true, reply: `#${id} 已补上样式，重新出图` }]
+      return [{ label: '已补素材，重试', shortLabel: '已补素材，重试', primary: true, reply: `#${id} 已补素材，重试` }]
     case 'retry-jpg':
       return [{ label: '重试保存 JPG', shortLabel: '重试保存 JPG', primary: true, reply: `#${id} 重试保存 JPG` }]
     case 'failed':
@@ -352,7 +352,7 @@ export function OrderTurnView({
     failed: turn.orders.filter((o) => o.status === 'failed').length,
   }
   const orderIsLive = (orderId: string) =>
-    !!w.historyReady && (activeOrderIds ? activeOrderIds.has(orderId) : turn.isLatest)
+    !!w.historyReady && !w.active?.orderReview?.stopped && (activeOrderIds ? activeOrderIds.has(orderId) : turn.isLatest)
   const isBoxOpen = (box: OrderBox) =>
     Object.hasOwn(expanded, box.orderId)
       ? !!expanded[box.orderId]

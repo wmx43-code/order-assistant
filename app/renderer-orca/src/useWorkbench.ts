@@ -487,6 +487,14 @@ export function useWorkbench(api: AgentApi) {
             update(id, (rows) => rows.some((line) => line.id === row.id) ? rows : [...rows, row])
           }
         }
+        if (e.type === 'managed-stop' && typeof e.message === 'object') {
+          const message = e.message
+          queued.current.delete(id)
+          batchOutput.current.delete(id)
+          update(id, rows => [...rows.map(row => row.review?.card?.packages.some(pkg => ['pending','ready'].includes(pkg.status))
+            ? { ...row, review: { ...row.review, cancelled: true } } : row), message])
+          return
+        }
         if (e.type === 'shop-receipt' && typeof e.message === 'object') {
           const row = e.message
           update(id, (rows) => [...rows, row])

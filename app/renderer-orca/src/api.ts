@@ -44,12 +44,13 @@ export type Session = {
   parentId?: string
   taskParentId?: string | null
   taskMeta?: TaskMeta | null
-  managerState?: { status: string; statusText: string; orders: { orderId: string; status?: string; stage?: string; error?: string }[] }
+  managerState?: { status: string; statusText: string; canStop?: boolean; orders: { orderId: string; status?: string; stage?: string; error?: string }[] }
   modelId?: string
   effort?: string
   busy?: boolean
   orderReview?: {
     stage: string
+    stopped?: boolean
     action: 'audit' | 'ship'
     kind?: string
     orderIds: string[]
@@ -472,6 +473,7 @@ export type AgentApi = {
   decidePermission?(id: string, decision: string): Promise<unknown>
 
   manager?: {
+    stopTask?(managerId:string,sessionId:string,includeChildren:boolean): Promise<{stopped:boolean;stoppedTasks:{sessionId:string;orderIds:string[]}[]}>
     items(id: string): Promise<Item[]>
     inbox?(id: string): Promise<Item[]>
     review?(managerId:string,childId:string,id:string,action:string,payload?:unknown): Promise<{

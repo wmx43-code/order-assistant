@@ -86,6 +86,42 @@ test('管家按当前归属读取任务子会话的订单状态，派单回执�
   assert.deepEqual(router.members(manager.id)[0].tasks.map(s=>s.sessionId),[old.id]);
 });
 
+test('管家只结束所选子任务，整组停止可释放旧待确认批次后重新派单',async t=>{
+  const dir=fixture(t), store=openStore(dir);
+  const manager=store.createManager({managedShops:[shop.envId]});
+  const other=store.createManager({managedShops:['other']});
+  const parent=store.createSession({shop,shopRole:'shipper'});
+  parent.orderAction={kind:'batch',action:'ship',stage:'samples',askedIn:'old',orders:[{orderId:'12345',status:'ready',proofs:[{id:'keep'}]}]};
+  const child=(orderId,status)=> {
+    const s=store.createTaskSession({parentSession:parent,title:'#'+orderId,
+      taskMeta:{orderIds:[orderId],status:'waiting'}});
+    s.orderAction={action:'ship',kind:'batch',stage:status==='missing-material'?'done':'samples',orders:[{orderId,status}]};
+    return s;
+  };
+  const a=child('12346','missing-material'), b=child('12347','ready');
+  let calls=0;
+  const router=shopDispatcher({store,emit:()=>{},runChild:async()=>{calls++;return '已重新派单';}});
+  assert.equal(router.taskState(a).statusText,'待补素材');
+  assert.throws(()=>router.stopMember(other.id,shop,'shipper',b.id),/所辖|不属于|管家/);
+  assert.throws(()=>router.stopMember(manager.id,shop,'shipper',other.id),/不属于/);
+  const one=await router.stopMember(manager.id,shop,'shipper',a.id);
+  assert.deepEqual(one.stoppedTasks,[{sessionId:a.id,orderIds:['12346']}]);
+  assert.equal(router.taskState(a).statusText,'已停止');
+  assert.equal(router.taskState(b).status,'waiting');
+  assert.equal(parent.orderAction.stage,'samples');
+  const group=await router.stopMember(manager.id,shop,'shipper');
+  assert.deepEqual(group.stoppedTasks.map(t=>t.sessionId),[parent.id,b.id]);
+  assert.equal((await router.stopMember(manager.id,shop,'shipper')).stopped,false);
+  const saved=openStore(dir).get(parent.id).orderAction;
+  assert.equal(saved.stage,'done');
+  assert.ok(saved.stoppedAt && !saved.askedIn);
+  assert.equal(saved.orders[0].proofs[0].id,'keep');
+  assert.equal(calls,0);
+  const receipt=await router.dispatch({managerId:manager.id,shop,shopRole:'shipper',text:'准备样品',prepareAction:'ship'});
+  assert.equal(receipt.ok,true,receipt.error);
+  assert.equal(calls,1);
+});
+
 test('旧会话可读取，打开会话库保持原有文件内容', t => {
   const dir = fixture(t);
   const legacy = {id:randomUUID(), modelId:'auto', history:[{role:'user',text:'旧消息'}]};

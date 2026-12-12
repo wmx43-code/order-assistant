@@ -15,6 +15,16 @@ before(async () => {
 })
 after(() => vite?.close())
 
+test('缺素材有专门的等待和重试入口，连接故障仍可区分', () => {
+  const [turn]=groupChatTurns([
+    {id:'u',role:'user',text:'开始批量出图，订单 9000100001、9000100002。'},
+    {id:'a',role:'assistant',text:'#9000100001 DEMO-1 待补素材：请补充图案表 2 号后重试\n\n#9000100002 失败：Canva 样例无法打开：net::ERR_CONNECTION_CLOSED'},
+  ],false)
+  assert.deepEqual(turn.orders.map(o=>[o.status,o.pendingAction]),[['waiting','missing-style'],['failed','failed']])
+  assert.equal(turn.orders[0].statusText,'待补素材')
+  assert.equal(turn.orders[0].sku,'DEMO-1')
+})
+
 test('Canva 下载菜单失败提供重试保存，普通出图失败保留重新出图', () => {
   const [turn] = groupChatTurns([
     {id:'a',role:'user',text:'同意保存 JPG'},

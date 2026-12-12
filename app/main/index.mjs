@@ -60,6 +60,7 @@ const preloadPath = usesBundledLayout ? bundledPreload : path.join(root, 'preloa
 const renderer = usesBundledLayout ? bundledRenderer : path.join(root, 'renderer-orca', 'dist', 'index.html');
 const rendererUrl = pathToFileURL(renderer).href;
 const running = new Map();
+const turnFinished = new WeakMap();
 const shipperWaves = new Map();
 const reviewCards = new WeakMap();
 let win, store, dispatcher, automations, automationTimer, attachments, declareSettings, logisticsSettings, productSheetSettings, updater, stopUpdateChecks;
@@ -201,10 +202,11 @@ function deriveTaskStatus(session, terminal) {
   if (orders.some(o => o.status === 'inscription')) return { status: 'waiting', statusText: '刻字待确认' };
   if (orders.some(o => o.status === 'artwork-process')) return { status: 'waiting', statusText: '工艺待确认' };
   if (orders.some(o => o.status === 'listing-retry')) return { status: 'waiting', statusText: '等待重试' };
+  if (orders.some(o => o.status === 'missing-material')) return { status: 'waiting', statusText: '待补素材' };
   if (orders.some(o => o.status === 'ready')) return { status: 'waiting', statusText: '待保存 JPG' };
   if (orders.some(o => o.status === 'saved' || o.status === 'shipment-check')) return { status: 'waiting', statusText: '待确认发货' };
   if (orders.length && orders.every(o => o.status === 'failed')) {
-    if (orders.some(o => /缺少样式/.test(String(o.error || '')))) return { status: 'waiting', statusText: '缺少样式' };
+    if (orders.some(o => /缺少样式/.test(String(o.error || '')))) return { status: 'waiting', statusText: '待补素材' };
     return { status: 'failed', statusText: '失败' };
   }
   if (orders.some(o => o.status === 'failed')) return { status: 'waiting', statusText: '部分待处理' };
@@ -312,7 +314,7 @@ async function spawnShipperTasks({ parentSession, plan, flow, event, models=[], 
   async function runWaves() {
     for (const wave of waveEntries) {
       await Promise.allSettled(wave.children.map(async ({ child, startText }) => {
-        if (!store.sessions.has(child.id)) return;
+        if (!store.sessions.has(child.id) || child.orderAction?.stoppedAt) return;
         if (controller.signal.aborted) {
           child.taskMeta = { ...child.taskMeta, status: 'failed', statusText: '已停止', updatedAt: Date.now() };
           store.save(child);
@@ -361,6 +363,8 @@ function beginTurn(id, text, parentSignal, readOnly = false, context = {}) {
     accepted = true;
     context.onAccepted();
   }
+  const finished = Promise.withResolvers();
+  turnFinished.set(controller,finished.promise);
   running.set(id, controller); emit(id, { type: 'start' });
   if (s.taskParentId) {
     s.taskMeta = { ...(s.taskMeta || {}), status: 'running', statusText: '工作中', updatedAt: Date.now() };
@@ -412,7 +416,7 @@ function beginTurn(id, text, parentSignal, readOnly = false, context = {}) {
     const previousVerificationIds = new Set(listingVerificationEntries(s.orderAction).map(({id})=>id));
     await runTurn({session:turnSession, settings, signal, event, getWorkspace, shops, readOnly, automation,
       prepareOrder:!!context.prepareAction, delegated:!!context.taskId, shopDisplayName:context.displayName, selectedSkill:context.skill,
-      shopMembers:shop=>dispatcher.members(id,shop), stopShopMember:(shop,role)=>dispatcher.stopMember(id,shop,role),
+      shopMembers:shop=>dispatcher.members(id,shop), stopShopMember:(shop,role,sessionId)=>dispatcher.stopMember(id,shop,role,sessionId),
       logCompaction:message => {
         const line = `${new Date().toISOString()} ${message}\n`;
         void appendFile(path.join(app.getPath('userData'),'context-compaction.log'),line).catch(() => console.warn(message));
@@ -487,7 +491,7 @@ function beginTurn(id, text, parentSignal, readOnly = false, context = {}) {
         }
       }
       catch (err) { terminal = {type:'error',message:`保存会话失败：${err.message}`}; }
-      running.delete(id); emit(id, terminal);
+      running.delete(id); finished.resolve(); emit(id, terminal);
       if (s.taskParentId) emit(null, { type: 'sessions-changed' });
     }
     if (terminal.type === 'error') throw Error(terminal.message);
@@ -625,12 +629,19 @@ const methods = {
         store.save(s);
       }
       return {id:s.id,title:s.title,modelId:s.modelId,createdAt:s.createdAt,busy,...(s.effort && {effort:s.effort}),...sessionBinding(s),
-        ...(s.shop && s.parentId && {managerState:dispatcher.taskState(s)}),
+        ...(s.shop && s.parentId && {managerState:{...dispatcher.taskState(s),canStop:dispatcher.canStop(s)}}),
+        ...(s.orderAction?.stoppedAt && {orderReview:{stage:'done',action:s.orderAction.action,orderIds:[],stopped:true}}),
         ...(s.shopRole==='kefu' && !s.taskParentId && {replyMode:replyMode(s)})};
     }).sort((a,b)=>b.createdAt-a.createdAt);
   },
   listManagers: () => store.listManagers(),
   managerItems: id=>dispatcher.items(id),
+  stopManagerTask(managerId,sessionId,includeChildren=false) {
+    dispatcher.assertTarget(managerId,sessionId);
+    const s=store.get(sessionId);
+    if (typeof includeChildren!=='boolean' || (includeChildren && s.taskParentId)) throw Error('只能按成员停止整组任务');
+    return dispatcher.stopMember(managerId,s.shop,s.shopRole,includeChildren ? undefined : sessionId);
+  },
   listAutomations: id=>automations.manage(id,{action:'list'}),
   createAutomation:(managerId,row)=>automations.manage(managerId,{action:'create',title:row.title,prompt:row.prompt,
     scope:row.scope,taskKind:row.taskKind ?? 'general',schedule:row.schedule}),
@@ -970,7 +981,17 @@ else {
       onProgress: progress => emit(null, { type: 'product-sheet-import', ...progress }),
     });
     dispatcher = shopDispatcher({store, runChild:beginTurn, emit,itemsChanged,shopInfo:envId=>shopCatalog().find(s=>s.envId===envId),
-      isRunning:id=>running.has(id), hasWaves:id=>shipperWaves.has(id), interrupt:stopSession,
+      isRunning:id=>running.has(id), hasWaves:id=>shipperWaves.has(id),
+      interrupt(id,includeChildren) {
+        const active=running.get(id);
+        active?.abort();
+        if (includeChildren) for (const batch of shipperWaves.get(id) || []) batch.abort();
+        return active && turnFinished.get(active);
+      },
+      async closeReviews(id) {
+        await reviews.cancelSession(id);
+        reviewCards.delete(store.sessions.get(id));
+      },
       hasReviewCard:id=>Boolean(reviewCards.get(store.sessions.get(id))?.size)});
     automations = automationStore(app.getPath('userData'),{
       getManager:id=>store.sessions.get(id), busy:id=>running.has(id) || dispatcher.busy(id),
