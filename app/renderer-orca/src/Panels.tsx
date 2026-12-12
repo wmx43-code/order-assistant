@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import {
   ArrowLeft,
   ArrowUpRight,
   CalendarClock,
   CheckCheck,
+  ChevronDown,
   ChevronRight,
   CircleDot,
   File,
@@ -25,6 +26,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import type { Workbench } from './useWorkbench'
+import { usePreference } from './usePreference'
 import type { Automation, FileEntry, Item, Status } from './api'
 import { assertSuccess, errorText, label } from './api'
 import { Avatar, IconButton, ResizableSidebar, RightSidebarPanelCard } from './Shell'
@@ -56,6 +58,39 @@ export function environment(s: Status) {
   ]
 }
 export type Tab = 'home' | 'connectors' | 'chats' | 'files' | 'orders' | 'kefu' | 'kefu-settings' | 'meishu' | 'shop-settings'
+function HomeSection({ name, title, icon, count, action, children }: {
+  name: 'shops' | 'items' | 'automations'
+  title: string
+  icon: ReactNode
+  count: number
+  action?: ReactNode
+  children: ReactNode
+}) {
+  const [open, setOpen] = usePreference(`home-${name}-open`, true)
+  const contentId = useId()
+  return (
+    <section>
+      <h3>
+        <button
+          type="button"
+          className="home-section-toggle"
+          aria-expanded={open}
+          aria-controls={contentId}
+          title={`${open ? '折叠' : '展开'}${title}`}
+          onClick={() => setOpen(value => !value)}
+        >
+          {open ? <ChevronDown /> : <ChevronRight />}
+          {icon}
+          {title}
+          <span className="count">{count}</span>
+        </button>
+        {action}
+      </h3>
+      <div id={contentId} hidden={!open}>{children}</div>
+    </section>
+  )
+}
+
 function Home({ w, manage }: { w: Workbench; manage: () => void }) {
   const m = w.manager,
     [items, setItems] = useState<Item[]>([]),
@@ -134,16 +169,17 @@ function Home({ w, manage }: { w: Workbench; manage: () => void }) {
         </p>
       </header>
       {m && (
-        <section>
-          <h3>
-            <Store />
-            负责的店铺<span>{m.managedShops.length}</span>
-            {w.api.managers?.setShops && (
-              <IconButton label="管理负责的店铺" onClick={manage}>
-                <Settings2 />
-              </IconButton>
-            )}
-          </h3>
+        <HomeSection
+          name="shops"
+          title="负责的店铺"
+          icon={<Store />}
+          count={m.managedShops.length}
+          action={w.api.managers?.setShops && (
+            <IconButton label="管理负责的店铺" onClick={manage}>
+              <Settings2 />
+            </IconButton>
+          )}
+        >
           {owned.map((s) => (
             <button
               key={s.envId}
@@ -156,13 +192,14 @@ function Home({ w, manage }: { w: Workbench; manage: () => void }) {
             </button>
           ))}
           {!owned.length && <p className="empty-small">尚未分配店铺</p>}
-        </section>
+        </HomeSection>
       )}
-      <section>
-        <h3>
-          <ListChecks />
-          事项<span>{sorted.length + w.pending.length + Number(w.working)}</span>
-        </h3>
+      <HomeSection
+        name="items"
+        title="事项"
+        icon={<ListChecks />}
+        count={sorted.length + w.pending.length + Number(w.working)}
+      >
         {w.pending.map((p) => (
           <div className="item" key={p.requestId}>
             <i className="dot amber" />
@@ -204,12 +241,8 @@ function Home({ w, manage }: { w: Workbench; manage: () => void }) {
             暂无待办事项
           </p>
         )}
-      </section>
-      <section>
-        <h3>
-          <CalendarClock />
-          自动化<span>{automations.length}</span>
-        </h3>
+      </HomeSection>
+      <HomeSection name="automations" title="自动化" icon={<CalendarClock />} count={automations.length}>
         {automations.map((a) => (
           <div className="automation" key={a.id}>
             <strong>{a.title}</strong>
@@ -254,7 +287,7 @@ function Home({ w, manage }: { w: Workbench; manage: () => void }) {
         ))}
         {!automations.length && <p className="empty-small">暂无自动化</p>}
         {w.api.automations && <p className="hint">新建请在对话里跟管家说。</p>}
-      </section>
+      </HomeSection>
     </div>
   )
 }

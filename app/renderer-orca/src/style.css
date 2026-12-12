@@ -386,8 +386,7 @@ kbd {
   width: 5px;
   height: 5px;
 }
-.count,
-.home h3 > span {
+.count {
   border: 1px solid var(--line);
   border-radius: 4px;
   color: var(--muted);
@@ -517,8 +516,7 @@ kbd {
   white-space: nowrap;
 }
 .end,
-.panel-heading > .icon-button,
-.home h3 > .icon-button {
+.panel-heading > .icon-button {
   margin-left: auto;
 }
 .transcript {
@@ -1056,16 +1054,29 @@ kbd {
 }
 .home h3 {
   font-size: 13px;
-  min-height: 25px;
-  margin-bottom: 5px;
 }
-.home h3 > svg {
+.home h3 + div:not([hidden]) {
+  margin-top: 5px;
+}
+.home-section-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+  min-height: 25px;
+  border-radius: 4px;
+}
+.home-section-toggle > svg {
   width: 15px;
   height: 15px;
 }
-.home h3 > span {
+.home-section-toggle > svg:first-child {
+  color: var(--muted);
+  width: 13px;
+  height: 13px;
+}
+.home-section-toggle .count {
   line-height: 15px;
-  min-width: 17px;
   font-size: 9px;
 }
 .panel-row,

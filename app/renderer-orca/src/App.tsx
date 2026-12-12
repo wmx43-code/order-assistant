@@ -27,6 +27,7 @@ import {
 import type { AgentApi, Shop, UpdateStatus } from './api'
 import { assertSuccess, label } from './api'
 import { useWorkbench, type Workbench } from './useWorkbench'
+import { usePreference } from './usePreference'
 import {
   Avatar,
   IconButton,
@@ -45,14 +46,6 @@ import type { DeleteTarget, DialogKind } from './Dialogs'
 import { environment, Panels } from './Panels'
 import type { Tab } from './Panels'
 
-function stored(key: string, fallback: boolean) {
-  return (localStorage.getItem(`orca-ui-${key}`) ?? String(fallback)) === 'true'
-}
-function usePreference(key: string, fallback: boolean) {
-  const [value, setValue] = useState(() => stored(key, fallback))
-  useEffect(() => localStorage.setItem(`orca-ui-${key}`, String(value)), [key, value])
-  return [value, setValue] as const
-}
 function loginLabel(value: boolean | null) {
   if (value === null) return '待检测'
   return value ? '已登录' : '未登录'
