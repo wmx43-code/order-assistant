@@ -363,19 +363,28 @@ function buildOrderTurn(id: string, user: ChatLine | undefined, responses: ChatL
           const lid = listingMatch[1]
           const lines = para.split('\n')
           const header = lines[0]
-          const matchedOrderIds: string[] = []
+          const linesByOrder = new Map<string, string[]>()
           for (const line of lines.slice(1)) {
             const m = /^- #(\d{5,30})\b/.exec(line.trim())
             if (!m) continue
             const oid = m[1]
-            matchedOrderIds.push(oid)
             const box = ensureOrder(oid)
             const sku = extractSku(line.trim())
             if (sku && !box.sku) box.sku = sku
-            box.entries.push({ kind: 'detail', id: nextId('listing'), text: `${header}\n${line.trim()}`, tone: 'normal' })
+            const list = linesByOrder.get(oid) || []
+            list.push(line.trim())
+            linesByOrder.set(oid, list)
           }
-          if (matchedOrderIds.length) {
-            listingOrders.set(lid, matchedOrderIds)
+          if (linesByOrder.size) {
+            for (const [oid, orderLines] of linesByOrder.entries()) {
+              ensureOrder(oid).entries.push({
+                kind: 'detail',
+                id: nextId('listing'),
+                text: `${header}\n${orderLines.join('\n')}`,
+                tone: 'normal',
+              })
+            }
+            listingOrders.set(lid, [...linesByOrder.keys()])
           } else {
             prep.push({ kind: 'text', id: nextId('listing-prep'), text: para })
           }

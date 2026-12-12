@@ -1198,16 +1198,24 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
       ? await shipmentCanvaProjects(flow) : [];
     const project=projects[0] || null;
     if(flow.stage==='listingApproval') {
+      const listingExample=itemListingExample(flow,item);
+      const preferredProjectName=String(listingExample?.config?.canvaProject || '').trim().toLowerCase();
+      const matchedPreferredProjects=preferredProjectName
+        ? projects.filter(p=>String(p?.source?.name || '').trim().toLowerCase()===preferredProjectName)
+        : [];
+      // When the Listing explicitly pins a Canva project, strictly scope to ONLY that project —
+      // never search or open unrelated shop projects like BBQ / 蛋糕四件套.
+      const activeProjects=matchedPreferredProjects.length ? matchedPreferredProjects : projects;
       let shopCards=[];
-      if(projects.length) {
+      if(activeProjects.length) {
         const listings=listingCache.get(flow)||new Map();
-        const listing=listings.get(item.listingId)||sharedListings?.get(item.listingId)||await artworkListing(flow,item,project);
+        const listing=listings.get(item.listingId)||sharedListings?.get(item.listingId)||await artworkListing(flow,item,activeProjects[0]);
         sharedListings?.set(item.listingId,listing);
         listings.set(item.listingId,listing);listingCache.set(flow,listings);
         flow.galleryHash=item.galleryHash=gallerySignature(item,listing);
         let firstError=null;
         const resolvedPairs=[];
-        for (const proj of projects) {
+        for (const proj of activeProjects) {
           try {
             const cards=await shopCanvaCards(proj,item,signal);
             for (const card of cards) {
@@ -1223,22 +1231,24 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
         flow.projectCards=shopCards;
         const review=async candidate=>{
           if(!candidate)return null;
-          const fastSignal = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
+          const fastSignal = AbortSignal.any([signal, AbortSignal.timeout(18000)]);
           try { return await readShopCanvaExample(candidate,item,fastSignal,!batch,proofMaterials(flow,item)); }
           catch(error){ signal.throwIfAborted();return null; }
         };
         const galleryAssets=shopGalleryAssetSet(listing);
-        for (const {proj,card} of resolvedPairs) {
-          const known=reviewedProductExample(item,card.url);
-          const scoped=known&&{...known,template:card.name,templateUrl:card.url,projectShop:card.projectShop};
-          let verified=await review(scoped);
-          if(!verified) {
-            const candidate={...item,galleryAssets};
-            let registered;
-            try { registered=shopCanvaExample(proj,candidate); } catch {}
-            verified=await review(registered);
+        if (!listingExample?.config?.canvaPages) {
+          for (const {proj,card} of resolvedPairs) {
+            const known=reviewedProductExample(item,card.url);
+            const scoped=known&&{...known,template:card.name,templateUrl:card.url,projectShop:card.projectShop};
+            let verified=await review(scoped);
+            if(!verified) {
+              const candidate={...item,galleryAssets};
+              let registered;
+              try { registered=shopCanvaExample(proj,candidate); } catch {}
+              verified=await review(registered);
+            }
+            if(verified){const {dataUrl,...example}=verified;return showExample(flow,msg,item,example,dataUrl);}
           }
-          if(verified){const {dataUrl,...example}=verified;return showExample(flow,msg,item,example,dataUrl);}
         }
       } else {
         const key=JSON.stringify([item.listingId,item.pieces,item.font,item.design,flow.galleryHash]);
@@ -1248,7 +1258,6 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
       }
       const rawCards=shopCards.length?shopCards:await canvaProjects(signal,item);
       const activeListing=listingCache.get(flow)?.get(item.listingId);
-      const listingExample=itemListingExample(flow,item);
       flow.projectCards=rankCanvaProjectCards(rawCards,item,activeListing,listingExample);
       flow.projects=flow.projectCards.map(card=>card.label);
 
@@ -1320,7 +1329,11 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
 
       flow.stage='chooseTemplate';
       const designNames=[...new Set(flow.projectCards.map(c=>`《${c.label||c.name}》`))].join('、');
-      const preferredHint=listingExample?.config?.canvaProject?`该 Listing 已配置优先 Canva 项目《${listingExample.config.canvaProject}》（已排在首位）。`:'';
+      const preferredHint=listingExample?.config?.canvaProject
+        ? (matchedPreferredProjects.length
+          ? `该 Listing 已限定只使用 Canva 项目《${listingExample.config.canvaProject}》。`
+          : `该 Listing 已配置优先 Canva 项目《${listingExample.config.canvaProject}》（已排在首位）。`)
+        : '';
       const message=flow.projectCards.length===1
         ? `${preferredHint}只在店铺 Canva 设计${designNames}中比对，调用 order_action_step({template}) 查看带页码的缩略图。找不到与 Etsy 图册一致的实物样例、字体表或图案表时，请说明缺哪项并请用户补充素材。`
         : flow.projectCards.length>1
