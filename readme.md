@@ -47,7 +47,7 @@ npm run build:unpack
 
 ## 自动发布新版本（GitHub Actions）
 
-仓库已内置 [.github/workflows/release.yml](.github/workflows/release.yml)。升级 `package.json` 中的 `version` 并推送 `v*` 标签后，GitHub Actions 会自动执行测试并构建 Windows + macOS 安装包发布到 GitHub Releases：
+升级版本并推送 `v*` 标签后，[发布工作流](.github/workflows/release.yml) 会运行测试，自动发布 Windows 安装程序、Apple 芯片和 Intel Mac 的 ZIP 包及对应的 SHA-512 更新清单。
 
 ```bash
 npm version patch
@@ -55,6 +55,8 @@ git push origin main --tags
 ```
 
 所有已安装客户端将在下次启动或点击「设置 → 检查更新」时自动收到新版本下载提醒。
+
+Mac 自动更新使用 ZIP 包。发布时在 Linux 构建机上交叉打包，解压后检查处理器架构、图像处理依赖、应用入口及内置技能。需要额外的 DMG 磁盘映像时，可在 GitHub Actions 里运行 [Build optional Mac disk images](.github/workflows/mac-update.yml)，填入已发布的版本标签。该工作流使用 macOS 构建机，只追加两种架构的 DMG 文件。
 
 ## 相关文档
 

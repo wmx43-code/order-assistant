@@ -31,9 +31,10 @@ jobs:
           - os: windows-latest
             platform: win
             buildCmd: npm run build:win -- --publish never
-          - os: macos-26
+          # Our updater installs ZIPs. Do not queue the whole release for a DMG runner.
+          - os: ubuntu-latest
             platform: mac
-            buildCmd: npm run build:mac -- --publish never
+            buildCmd: npm run build && node .github/scripts/mac-zip.mjs
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -51,13 +52,11 @@ jobs:
           name: release-${{ matrix.platform }}
           path: |
             dist/*.exe
-            dist/*.dmg
             dist/*.zip
             dist/*.yml
             dist/*.blockmap
           if-no-files-found: error
       # Publish Windows as soon as the tested installer and its update manifest exist.
-      # Delayed macOS runner allocation must not block Windows clients.
       - name: Publish Windows update
         if: matrix.platform == 'win' && startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -86,9 +85,14 @@ jobs:
         with:
           name: release-mac
           path: release-artifacts
-      - name: Attach macOS installers and update manifest to the same release
+      - name: Attach both macOS ZIPs before advertising their checksums
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          test -s release-artifacts/latest-mac.yml
-          gh release upload "$GITHUB_REF_NAME" release-artifacts/* --clobber
+          set -euo pipefail
+          cd release-artifacts
+          test -s "Order-Workbench-${GITHUB_REF_NAME#v}-arm64.zip"
+          test -s "Order-Workbench-${GITHUB_REF_NAME#v}-x64.zip"
+          test -s latest-mac.yml
+          gh release upload "$GITHUB_REF_NAME" ./*.zip --clobber
+          gh release upload "$GITHUB_REF_NAME" latest-mac.yml --clobber

@@ -421,6 +421,10 @@ export type SkillRole = 'shipper' | 'meishu' | 'kefu' | 'manager'
 export type SkillSummary = { name: string; title: string; role: SkillRole; description: string }
 export type SkillDetail = SkillSummary & { tools: string[]; instructions: string; panelTrigger?: string }
 export type AgentApi = {
+  windowBar?: {
+    platform: 'darwin' | 'win32'
+    theme(dark: boolean): Promise<void>
+  }
   skills?: { list(): Promise<SkillSummary[]>; read(name: string): Promise<SkillDetail> }
   getShopSettings(envId: string): Promise<ShopSettings>
   setShopSettings(envId: string, patch: Partial<ShopSettings>): Promise<ShopSettings>

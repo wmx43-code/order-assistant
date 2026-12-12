@@ -50,6 +50,7 @@ import { readKefuThreadArchive, readKefuThreadImageDataUrl } from './kefu-thread
 import { listWorkspace, workspacePath } from './workspace.mjs';
 import { configureOrderCache, getOrderDetail, getOrderStates, getStatus, openDxmEdge, browserStatus, browserOpen, serial } from '../tools/orders-tools.mjs';
 import { createUpdater } from './updater.mjs';
+import { captionColors, windowChrome } from './window-bar.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const bundledPreload = path.join(root, 'preload', 'index.cjs');
@@ -577,6 +578,9 @@ async function generatedImageAction(id,callId,action) {
   return `data:${format.mimeType};base64,${bytes.toString('base64')}`;
 }
 const methods = {
+  setCaptionTheme(dark) {
+    if (process.platform === 'win32') win.setTitleBarOverlay(captionColors(dark === true));
+  },
   ...skillBrowserMethods,
   listModels: () => listModels(),
   rescanClis: () => detectClis(true),
@@ -865,7 +869,11 @@ const methods = {
 async function createWindow() {
   const rehearsal = process.env.ORDER_ACTION_REHEARSAL === '1';
   const visible = !rehearsal || process.env.ORDER_ACTION_SHOW_INACTIVE === '1';
-  win = new BrowserWindow({ show: false, focusable: !rehearsal, width: 1280, height: 850, minWidth: 840, minHeight: 560, title: 'Order Workbench', webPreferences: { preload: preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: false } });
+  win = new BrowserWindow({
+    show: false, focusable: !rehearsal, width: 1280, height: 850, minWidth: 840, minHeight: 560,
+    title: 'Order Workbench', ...windowChrome(process.platform),
+    webPreferences: { preload: preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: false },
+  });
   if (visible) win.once('ready-to-show', () => { if (!win.isDestroyed()) (rehearsal ? win.showInactive() : win.show()); });
   const wc = win.webContents;
   // Apply the desktop restrictions alongside the Vite HTML policy.

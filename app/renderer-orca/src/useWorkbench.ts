@@ -576,9 +576,9 @@ export function useWorkbench(api: AgentApi) {
       }),
     [api, orderCache, report, refresh, update],
   )
-  const select = (id: string) => {
+  const select = (id: string, managedTask = '') => {
     ++selectionToken.current
-    focusTask('')
+    focusTask(managedTask)
     setReviewId('')
     selectId(id)
   }

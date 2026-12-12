@@ -104,4 +104,10 @@ function subscribe(channel,callback) {
   return () => ipcRenderer.removeListener(channel, handler);
 }
 api.onEvent = callback => subscribe('agent:event',callback);
+if (typeof process !== 'undefined' && ['win32', 'darwin'].includes(process.platform)) {
+  api.windowBar = {
+    platform: process.platform,
+    theme: dark => ipcRenderer.invoke('agent:setCaptionTheme', dark),
+  };
+}
 contextBridge.exposeInMainWorld('agentApi', api);

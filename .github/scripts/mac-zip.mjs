@@ -20,7 +20,7 @@ process.on('uncaughtException', error => {
 const pkg = JSON.parse(readFileSync('package.json','utf8'));
 const config = yaml.load(readFileSync('electron-builder.yml','utf8'));
 assert.equal(config.mac.identity,null,'Use a Mac runner for signed releases');
-const output = resolve('mac-updates');
+const output = resolve('dist');
 const files = [];
 function run(cmd, args, cwd = process.cwd()) {
   try {
@@ -32,7 +32,7 @@ function run(cmd, args, cwd = process.cwd()) {
     throw new Error(cmd + ' failed: ' + (reason || error.message) + '\n' + log.slice(-550));
   }
 }
-mkdirSync(output);
+mkdirSync(output, { recursive: true });
 
 function verifyBundle(app,arch) {
   const contents=join(app,'Contents');

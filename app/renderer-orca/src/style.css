@@ -93,6 +93,40 @@ small {
   flex-direction: column;
   overflow: hidden;
 }
+.app:has(> .window-bar) {
+  --window-bar-height: 32px;
+}
+.window-bar {
+  flex: none;
+  height: var(--window-bar-height);
+  display: flex;
+  align-items: center;
+  padding-inline: 8px 150px;
+  background: var(--sidebar);
+  color: var(--muted);
+  user-select: none;
+  -webkit-app-region: drag;
+}
+.window-bar[data-platform='darwin'] {
+  padding-inline: 82px 8px;
+}
+.window-bar button {
+  -webkit-app-region: no-drag;
+}
+.window-bar button:hover:not(:disabled) {
+  color: var(--foreground);
+}
+.window-bar .icon-button {
+  width: 32px;
+  height: 26px;
+}
+.window-bar svg {
+  width: 15px;
+  height: 15px;
+}
+.window-bar + .desktop {
+  border-top: 1px solid var(--line);
+}
 .desktop {
   --rail-width: 48px;
   --sidebar-space: calc(100% - var(--rail-width) - 300px);
@@ -1584,7 +1618,7 @@ kbd {
     --sidebar-default: 310px;
     --sidebar-max: min(640px, 85vw);
     position: absolute;
-    inset: 0 0 24px auto;
+    inset: var(--window-bar-height, 0px) 0 24px auto;
     box-shadow: var(--shadow);
     z-index: 20;
   }
@@ -1604,7 +1638,7 @@ kbd {
     --sidebar-default: 220px;
     --sidebar-max: min(440px, 70vw);
     position: absolute;
-    inset: 0 auto 24px var(--rail-width);
+    inset: var(--window-bar-height, 0px) auto 24px var(--rail-width);
     z-index: 19;
     box-shadow: var(--shadow);
   }

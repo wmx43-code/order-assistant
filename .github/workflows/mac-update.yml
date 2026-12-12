@@ -1,93 +1,65 @@
-name: Recover Mac updates
+name: Build optional Mac disk images
 
+# The in-app updater receives both verified ZIPs in release.yml.
+# Only the extra drag-to-install disk images need a native macOS runner.
 on:
-  workflow_run:
-    workflows: ["Release Desktop App"]
-    types: [completed]
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/mac-update.yml
-      - .github/scripts/mac-zip.mjs
+    inputs:
+      tag:
+        description: Existing release tag (e.g. v1.2.14)
+        required: true
+        type: string
 
 permissions:
-  actions: read
   contents: read
 
-concurrency:
-  group: recover-mac-update
-  cancel-in-progress: false
-
 jobs:
-  package:
-    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.head_repository.full_name == github.repository)
-    runs-on: ubuntu-latest
-    outputs:
-      tag: ${{ steps.check.outputs.tag }}
+  build:
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          ref: refs/tags/${{ inputs.tag }}
           persist-credentials: false
-      - name: Only recover a tested release that never got a Mac runner
-        id: check
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          tag="v$(node -p 'require("./package.json").version')"
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          gh release view "$tag" --json assets > "$RUNNER_TEMP/assets.json"
-          jq -e 'any(.assets[]; .name == "latest.yml") and all(.assets[]; .name != "latest-mac.yml" and (.name | endswith(".zip") | not))' "$RUNNER_TEMP/assets.json" >/dev/null || exit 0
-          git diff --exit-code "$tag" HEAD -- . ':(exclude).github'
-          sha=$(git rev-parse "$tag^{commit}")
-          run=$(gh run list --workflow release.yml --commit "$sha" --json databaseId,headBranch --jq ".[] | select(.headBranch == \"$tag\") | .databaseId" | head -1)
-          [[ "$run" =~ ^[0-9]+$ ]] || { echo "::error::No matching release run for $tag"; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" > "$RUNNER_TEMP/jobs.json"
-          jq -e 'any(.jobs[]; .name=="test" and .conclusion=="success") and any(.jobs[]; (.name | startswith("build (macos")) and .conclusion=="cancelled" and (.runner_name // "")=="")' "$RUNNER_TEMP/jobs.json" >/dev/null || exit 0
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
-        if: steps.check.outputs.tag
         with:
           node-version: 22
           cache: npm
-      - name: Build both update ZIPs with the release's locked dependencies
-        if: steps.check.outputs.tag
+      - name: Confirm version and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$TAG" = "v$(node -p 'require("./package.json").version')"
+          gh release view "$TAG" --json tagName
+      - run: npm ci
+      - run: npm run build:mac -- dmg --arm64 --x64 --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: |
-          npm ci || { echo "::error::Could not install locked build dependencies"; exit 1; }
-          npm run build || { echo "::error::Application build failed"; exit 1; }
-          node .github/scripts/mac-zip.mjs
       - uses: actions/upload-artifact@v4
-        if: steps.check.outputs.tag
         with:
-          name: mac-updates
-          path: mac-updates/
+          name: mac-disk-images
+          path: dist/*.dmg
           if-no-files-found: error
 
   publish:
-    needs: package
-    if: needs.package.outputs.tag
+    needs: build
     permissions:
       contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: mac-updates
-          path: mac-updates
-      - name: Add verified ZIPs to the original release without overwriting any assets
+          name: mac-disk-images
+      - name: Attach both disk images without replacing auto-update files
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.package.outputs.tag }}
+          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          cd mac-updates
-          test -s "Order-Workbench-${TAG#v}-arm64.zip"
-          test -s "Order-Workbench-${TAG#v}-x64.zip"
-          test -s latest-mac.yml
-          gh release upload "$TAG" ./*.zip
-          gh release upload "$TAG" latest-mac.yml
+          files=("Order-Workbench-${TAG#v}-arm64.dmg" "Order-Workbench-${TAG#v}-x64.dmg")
+          test -s "${files[0]}" && test -s "${files[1]}" || exit 1
+          gh release upload "$TAG" "${files[@]}"

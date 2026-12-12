@@ -38,6 +38,7 @@ import {
   SidebarSectionHeader,
 } from './Shell'
 import { Chat } from './Chat'
+import { WindowBar } from './WindowBar'
 import { ManagerTasks } from './ManagerTasks'
 import { SkillList, SkillView, useSkills } from './Skills'
 import { SubAgents, type RoleDialogTarget } from './SubAgents'
@@ -224,6 +225,8 @@ export function App({ api }: { api: AgentApi }) {
   const env = environment(w.status)
   return (
     <div className="app">
+      {api.windowBar && <WindowBar bar={api.windowBar} w={w} dark={dark}
+        skills={showSkills} showSkills={setShowSkills} />}
       <div className="desktop" data-skills-view={showSkills ? '' : undefined}>
         <nav className="rail" aria-label="主导航">
           <span className="brand-tile" title="订单助手">
