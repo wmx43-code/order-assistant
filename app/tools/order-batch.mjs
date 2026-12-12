@@ -61,6 +61,8 @@ export function batchFailedRetryIds(batch,msg) {
 }
 
 export function batchDirectSampleApproveIds(batch,msg) {
+  const retry=retryableJpgOrder(batch,msg);
+  if(retry)return [retry.orderId];
   if (!batch || batch.kind!=='batch' || batch.action!=='ship' || !['samples','final'].includes(batch.stage) || msg?.attachments?.length || !msg?.text?.trim()) return [];
   const text=msg.text.normalize('NFKC').trim();
   if (!/^(?:#?\d{5,30}(?:[、,，\s]+#?\d{5,30})*\s*[,，:]?\s*)(?:同意|确认|通过并?)?(?:保存|导出)\s*JPG[。！! ]*$/iu.test(text)) return [];
@@ -68,6 +70,23 @@ export function batchDirectSampleApproveIds(batch,msg) {
   if (!ready.length) return [];
   const mentioned=[...text.matchAll(/\b(\d{5,30})\b/g)].map(m=>m[1]);
   return [...new Set(mentioned.filter(id=>ready.includes(id)))];
+}
+
+// Only the explicit, single-order button may resume an approved export.
+// Recheck the proof and capture hashes in exportFiles before contacting Canva.
+function retryableJpgOrder(batch,msg) {
+  if(batch?.kind!=='batch'||batch.action!=='ship'||!['samples','final','done'].includes(batch.stage)||
+     msg?.role!=='user'||msg.source==='automation'||msg.attachments?.length)return;
+  const id=msg.text?.trim().match(/^#?(\d{5,30})\s*重试保存\s*JPG[。！!]?$/iu)?.[1];
+  if(!id)return;
+  return batch.orders.find(o=>o.orderId===id&&o.status==='failed'&&o.stage==='sample'&&
+    /^Canva 第 \d+ 页：(未找到分享入口|分享菜单中未找到下载|下载面板未出现文件类型)$/.test(o.error)&&
+    o.items?.length&&o.items.every((item,i)=>{
+      if(o.localCompleteIndices?.includes(i))return true;
+      const proof=o.proofs?.[i];
+      return isCurrentShopArtwork(proof)&&proof.designName===id&&proof.text===item.text&&
+        proof.parts===item.pieces&&proof.designPath&&proof.previewHash&&proof.engravingHash;
+    }));
 }
 
 export function batchDirectShipIds(batch,msg) {
@@ -488,6 +507,12 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
     return ask('done',orders.some(o=>['artwork-process','inscription','listing-retry'].includes(o.status)) ? failureSummary(orders) : `成功 0 单。${failureSummary(orders)}`);
   }
   if(!canInterpretOrderReply(batch,msg,history))return;
+  const retrySave=retryableJpgOrder(batch,msg);
+  if(retrySave){
+    retrySave.status='ready';
+    delete retrySave.error;
+    batch.stage='samples';
+  }
   const retryFailed = ship && !recheckOrderIds && !correctInscription
     ? (retryOrderIds?.length ? retryOrderIds : batchFailedRetryIds(batch, msg))
     : [];
@@ -589,7 +614,8 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
     if (samples && orders.some(o=>o.status==='ready')) return ask('samples',[failureSummary(orders),question,reviewQuestion()].filter(Boolean).join('\n\n'));
     return ask(question?'final':'done',[failureSummary(orders),question].filter(Boolean).join('\n\n'));
   }
-  const directSampleApproveIds = ship && ['samples','final'].includes(batch.stage) && !correctInscription ? batchDirectSampleApproveIds(batch, msg) : [];
+  const directSampleApproveIds = retrySave ? [retrySave.orderId] :
+    ship && ['samples','final'].includes(batch.stage) && !correctInscription ? batchDirectSampleApproveIds(batch, msg) : [];
   const saveSamplesNow = directSampleApproveIds.length > 0;
   const directShipInSamples = ship && samples && !saveSamplesNow && !correctInscription ? batchDirectShipIds(batch, msg) : [];
   const submitSavedNow = directShipInSamples.length > 0;
@@ -714,7 +740,7 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
   const skipped=orders.filter(o=>o.status==='skipped');
   const summary=()=>`${failureSummary(orders)}${skipped.length?`跳过 ${idList(skipped)}。`:''}`;
   if((samples || saveSamplesNow) && !submitSavedNow){
-    const saved=orders.filter(o=>o.status==='saved'&&!o.shipmentPrepared);
+    const saved=orders.filter(o=>o.status==='saved'&&!o.shipmentPrepared&&(!retrySave||o===retrySave));
     for(const order of saved)await preflight(order);
     const stillReady=orders.filter(o=>o.status==='ready');
     const question=shipmentQuestion();

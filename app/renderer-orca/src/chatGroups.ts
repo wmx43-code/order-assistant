@@ -1,7 +1,7 @@
 import type { ChatLine } from './useWorkbench'
 
 export type OrderBoxStatus = 'running' | 'ready' | 'waiting' | 'failed' | 'done'
-export type OrderPendingAction = 'inscription' | 'process' | 'retry' | 'sample' | 'ship' | 'missing-style' | 'failed'
+export type OrderPendingAction = 'inscription' | 'process' | 'retry' | 'sample' | 'ship' | 'missing-style' | 'failed' | 'retry-jpg'
 
 export type OrderBoxEntry =
   | { kind: 'progress'; id: string; text: string }
@@ -205,7 +205,8 @@ function inferStatus(box: OrderBox, active: boolean): { status: OrderBoxStatus; 
     } else if (/^失败[：:]/.test(clean)) {
       status = 'failed'
       statusText = conciseLine(clean.replace(/^失败[：:]\s*/, '失败：'))
-      pendingAction = 'failed'
+      pendingAction = /^失败[：:]\s*Canva 第 \d+ 页：(未找到分享入口|分享菜单中未找到下载|下载面板未出现文件类型)$/.test(clean)
+        ? 'retry-jpg' : 'failed'
     } else if (/读取 Etsy 商品页.*失败[：:]/.test(clean)) {
       if (/人机验证|限制了访问|登录/.test(clean)) {
         status = 'waiting'

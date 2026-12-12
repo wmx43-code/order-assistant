@@ -15,6 +15,14 @@ before(async () => {
 })
 after(() => vite?.close())
 
+test('Canva 下载菜单失败提供重试保存，普通出图失败保留重新出图', () => {
+  const [turn] = groupChatTurns([
+    {id:'a',role:'user',text:'同意保存 JPG'},
+    {id:'b',role:'assistant',text:'#9000100001 失败：Canva 第 1 页：分享菜单中未找到下载\n\n#9000100002 失败：制作预览失败'},
+  ],false)
+  assert.deepEqual(turn.orders.map(o=>o.pendingAction),['retry-jpg','failed'])
+})
+
 test('批量出图按订单拆分为一单一个折叠框，共享图册与 Canva 预览归入对应订单', () => {
   const messages = [
     { id: 'u1', role: 'user', text: '开始批量出图，订单 9000100001、9000100002、9000100003。' },

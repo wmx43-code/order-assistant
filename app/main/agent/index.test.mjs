@@ -202,6 +202,16 @@ test('发货员直接处理暂停批次和旧版失败批次的明确重试', as
   globalThis.agentChatModel=assert.fail;
   await chat('#123456、#789012 重新出图',{shopRole:'shipper',orderAction:failed,event:e=>retried.push(e)});
   assert.equal(retried.find(e=>e.type==='retry-test')?.batch,failed);
+  const {shopArtworkLayoutVersion}=await import('../../../lib/canva-layout.mjs');
+  const failedSave={kind:'batch',action:'ship',stage:'done',orders:[{
+    orderId:'123456',status:'failed',stage:'sample',error:'Canva 第 1 页：分享菜单中未找到下载',
+    items:[{text:'Demo',pieces:1}],proofs:[{designName:'123456',designPath:'/design/order/edit',
+      text:'Demo',parts:1,previewHash:'preview',engravingHash:'engraving',
+      sampleLayout:{verified:true,version:shopArtworkLayoutVersion}}],
+  }]};
+  const saveEvents=[];
+  await chat('#123456 重试保存 JPG',{shopRole:'shipper',orderAction:failedSave,event:e=>saveEvents.push(e)});
+  assert.equal(saveEvents.find(e=>e.type==='retry-test')?.batch,failedSave);
   for (const [stage,order] of [['listing-retry',{orderId:'4275274399',status:'listing-retry'}],['done',legacy]]) {
     const orderAction={kind:'batch',action:'ship',stage,orders:[order]};
     const events=[];

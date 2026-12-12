@@ -117,6 +117,8 @@ function actionsForOrder(box: OrderBox): QuickAction[] {
       ]
     case 'missing-style':
       return [{ label: '已补上样式，重新出图', shortLabel: '已补上，重试', primary: true, reply: `#${id} 已补上样式，重新出图` }]
+    case 'retry-jpg':
+      return [{ label: '重试保存 JPG', shortLabel: '重试保存 JPG', primary: true, reply: `#${id} 重试保存 JPG` }]
     case 'failed':
       return [{ label: '重新出图', shortLabel: '重试', reply: `#${id} 重新出图` }]
     default:
@@ -163,7 +165,7 @@ function OrderBoxCard({
   const [replyText, setReplyText] = useState('')
   const actions = showReply ? actionsForOrder(box) : []
   const headerActions = canAct ? actions.filter((a) => a.shortLabel) : []
-  const needsInlineReply = showReply && Boolean(box.pendingAction && !['failed', 'missing-style'].includes(box.pendingAction))
+  const needsInlineReply = showReply && Boolean(box.pendingAction && !['failed', 'missing-style', 'retry-jpg'].includes(box.pendingAction))
 
   function runAction(action: QuickAction) {
     if (!canAct) return

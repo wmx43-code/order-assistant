@@ -306,6 +306,7 @@ export async function runTurn({session,settings,signal,event,commitCompaction,lo
   const pending = specialist || manager ? undefined : session.orderAction;
   const retryClosedBatch = pending?.kind==='batch' && pending.stage==='done' && !delegated && !automation && !attachmentInput && !readOnly &&
     (batchListingRetry(pending,user,history) ||
+      canInterpretOrderReply(pending,user,history) && batchDirectSampleApproveIds(pending,user).length>0 ||
       /^(?:#?\d{5,30}[、,，\s]+)*#?\d{5,30}\s*(?:已补上样式[,，\s]*)?重新出图[。！! ]*$/u.test(text) &&
       canInterpretOrderReply(pending,user,history) && batchFailedRetryIds(pending,user).length>0);
   let flow = pending?.stage === 'done' && !retryClosedBatch ? undefined : pending;

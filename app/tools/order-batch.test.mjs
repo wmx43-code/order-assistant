@@ -26,7 +26,7 @@ before(async () => {
     export async function prepareShipment(order,_signal,_image,options){ return globalThis.batchPrepare(order,options); }
     export function shipmentListings(order){ return globalThis.batchListings?.(order) ?? new Map(); }
     export async function orderActionStep(session){ return globalThis.batchStep(session.orderAction); }
-    export async function exportFiles(){ return ['sample.jpg']; }
+    export async function exportFiles(_session,_root,_signal,flow){ globalThis.batchTestExports?.push(flow.orderId);return ['sample.jpg']; }
     export async function prepareShipmentConfirmation(order,_signal,recordOrderWrite){ return globalThis.batchPreflight(order,recordOrderWrite); }`;
     return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(`export * from ${JSON.stringify(original.url)};${overrides}`) };
   } });
@@ -62,6 +62,35 @@ function installShipMocks(calls) {
 function runShip(batch, history, events, reviewInscription, correctInscription) {
   return runOrderBatch({ batch, history, workspace: 'workspace', signal: new AbortController().signal, event: e => events.push(e), match: async () => {}, interpretReview: async () => ({ actions: [] }), reviewInscription, correctInscription });
 }
+
+test('下载失败单明确重试保存时只导出已确认的样品，不重画、不发货、不动其它订单',async t=>{
+  globalThis.batchTestExports=[];
+  globalThis.batchPreflight=async order=>{assert.equal(order.orderId,'90002');return {stage:'final'};};
+  t.after(()=>{delete globalThis.batchTestExports;delete globalThis.batchPreflight;});
+  const {batchDirectSampleApproveIds}=await import('./order-batch.mjs');
+  for(const stage of ['samples','final','done']){
+    const batch=shipBatch(['90001','90002']);
+    batch.stage=stage;
+    const [saved,failed]=batch.orders;
+    Object.assign(saved,{status:'saved',stage:'final',files:['previous.jpg']});
+    const snapshot=structuredClone(saved);
+    Object.assign(failed,{status:'failed',stage:'sample',error:'Canva 第 1 页：分享菜单中未找到下载',
+      items:[{text:'A',pieces:1}],proofs:[{text:'A',parts:1,designName:'90002',designPath:'/design/proof/edit',
+        previewHash:'preview',engravingHash:'engraving',sampleLayout:{verified:true,version:shopArtworkLayoutVersion}}]});
+    const msg={role:'user',id:'retry',text:'#90002 重试保存 JPG'};
+    for(const bad of [{source:'automation'},{text:'#90001 重试保存 JPG'},{text:'取消'},{attachments:[{}]},{text:'重试保存 JPG'}]){
+      assert.deepEqual(batchDirectSampleApproveIds(batch,{...msg,...bad}),[]);
+    }
+    failed.items[0].text='B';
+    assert.deepEqual(batchDirectSampleApproveIds(batch,msg),[]);
+    failed.items[0].text='A';
+    await runShip(batch,[msg],[]);
+    assert.deepEqual(saved,snapshot);
+    assert.equal(failed.status,'saved');
+    assert.equal(failed.error,undefined);
+    assert.deepEqual(globalThis.batchTestExports.splice(0),['90002']);
+  }
+});
 
 test('批量出图先打开全部商品网页展示商品图，不问用户，直接去 Canva 出图', async t => {
   t.after(() => { delete globalThis.batchPrepare; delete globalThis.batchListings; delete globalThis.batchStep; });
