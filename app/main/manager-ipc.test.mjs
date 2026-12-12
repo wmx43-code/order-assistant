@@ -77,8 +77,24 @@ test('管家派单 IPC', async t => {
   };
   const entry = new URL('./index.mjs', import.meta.url).href;
   const agentEntry = new URL('./agent/index.mjs',import.meta.url).href;
+  // Exercise real scheduling, dispatch, grouping, IPC and storage with no live order or Canva access.
+  let prepareBatch;
+  const scheduledMocks = {
+    '../manager-scope.mjs': {checkActionOrders: async()=>({source:'dxm-list'})},
+    '../../tools/order-actions.mjs': {inspectOrderListingIds: async order=>{
+      order.listingIds = [order.orderId==='10003' ? '10002' : order.orderId];
+    }},
+    '../../tools/order-batch.mjs': {runOrderBatch: args=>prepareBatch(args)},
+  };
+  mocks.scheduled = scheduledMocks;
   globalThis.managerIpcMocks = mocks;
   const hooks = registerHooks({resolve(specifier,context,next) {
+    if (context.parentURL === agentEntry && Object.hasOwn(scheduledMocks,specifier)) {
+      const mod = new URL(specifier,agentEntry).href;
+      const [method] = Object.keys(scheduledMocks[specifier]);
+      const source = `export * from ${JSON.stringify(mod)}; export const ${method} = globalThis.managerIpcMocks.scheduled[${JSON.stringify(specifier)}].${method};`;
+      return {url:'data:text/javascript,'+encodeURIComponent(source), shortCircuit:true};
+    }
     if (![entry,agentEntry].includes(context.parentURL) || !Object.hasOwn(mocks,specifier)) return next(specifier,context);
     const source = Object.keys(mocks[specifier]).map(k => `export const ${k} = globalThis.managerIpcMocks[${JSON.stringify(specifier)}].${k};`).join('\n');
     return {url:'data:text/javascript,'+encodeURIComponent(source), shortCircuit:true};
@@ -480,5 +496,68 @@ test('管家派单 IPC', async t => {
       assert.deepEqual(events.at(-1),{type:'orders-changed',sessionId:null,envId:'East',orderIds:[]});
       assert.equal(events.length,2);
     } finally { unsubscribe(); }
+  });
+  await t.test('定时出图真派单：四单三个子会话，保留审批、原会话和暂停状态',async()=>{
+    const shop={envId:'Timer',name:'TimerShop'};
+    const owner=await api.managers.create({title:'定时管家',managedShops:[shop.envId]});
+    const parent=await api.createSession({shop,shopRole:'shipper',parentId:owner.id});
+    const create=schedule=>api.automations.create(owner.id,{title:'出图',prompt:'准备出图',schedule,scope:{shops:[shop.envId]}});
+    const once=await create({kind:'once',at:'2099-03-01T09:00'});
+    let orderIds=['10001','10002','10003','10004'], receipt;
+    managerScript = async ({call})=>{
+      const result=await call('prepare','runShopTask',{shop,shopRole:'shipper',text:'准备样品',prepareAction:'ship',orderIds});
+      assert.equal(result.ok,true,result.error);
+      receipt=result.data;
+    };
+    const prepared=[];
+    prepareBatch=async ({batch,history})=>{
+      assert.equal(history.findLast(row=>row.role==='user').automationId,once.id);
+      prepared.push(batch.orders.map(o=>o.orderId));
+      batch.stage='samples';
+      for(const o of batch.orders) o.status='ready';
+    };
+    const result=await api.automations.runNow(once.id);
+    assert.equal(result.ok,true,result.summary);
+    const expected=[['10001'],['10002','10003'],['10004']];
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(prepared,expected);
+    assert.deepEqual(receipt.tasks.map(t=>t.orderIds),expected);
+    const children=async()=>(await api.listSessions()).filter(s=>s.taskParentId===parent.id);
+    const tasks=await children();
+    assert.equal(tasks.length,3);
+    const persisted=openStore(dir);
+    assert.equal(persisted.get(parent.id).orderAction.stage,'done');
+    for (const task of tasks) {
+      assert.equal(task.parentId,owner.id);
+      assert.equal(task.taskMeta.dispatchId,receipt.taskId);
+      assert.equal(task.taskMeta.status,'waiting');
+      assert.equal(persisted.get(task.id).orderAction.stage,'samples');
+    }
+    assert.deepEqual(new Set((await api.manager.inbox(owner.id)).map(r=>r.childId)),new Set(tasks.map(t=>t.id)));
+    const daily=await create({kind:'daily',time:'09:01'});
+    orderIds=['10002'];
+    assert.equal((await api.automations.runNow(daily.id)).ok,true);
+    assert.deepEqual(receipt.tasks.map(t=>[t.reused,t.orderIds]),[[true,['10002']]]);
+    assert.equal((await children()).length,3);
+    let runs=0;
+    prepareBatch=async ({signal})=>{
+      ++runs;
+      await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+      signal.throwIfAborted();
+    };
+    orderIds=['10001','20001','20002','20003','20004','20005','20006'];
+    assert.equal((await api.automations.runNow(daily.id)).ok,true);
+    assert.equal(receipt.tasks.filter(t=>!t.reused).length,6);
+    assert.equal(runs,5);
+    await api.stop(parent.id);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(runs,5);
+    const stopped=(await children()).filter(t=>t.taskMeta.automationId===daily.id);
+    assert.equal(stopped.length,6);
+    assert.ok(stopped.every(t=>!t.busy && t.taskMeta.statusText==='已停止'));
+    assert.equal((await api.automations.runNow(daily.id)).ok,true);
+    assert.equal((await children()).length,9);
+    assert.equal(runs,5);
+    await api.automations.remove(daily.id);
   });
 });

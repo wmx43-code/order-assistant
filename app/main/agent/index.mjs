@@ -454,28 +454,30 @@ export async function runTurn({session,settings,signal,event,commitCompaction,lo
     if (singleArtwork) flow.orders[0].previewStartedAt ??= Date.now();
     await verifyFlow();
     const isTaskSubAgent = Boolean(session.taskParentId);
-    const planWorkers = flow.action==='ship' && !isTaskSubAgent && !singleArtwork;
-    const clis = planWorkers ? await detectClis(false,{cachedOnly:true}).catch(() => []) : [];
-    const cliPool = planWorkers ? buildCliWorkerPool(clis, session.modelId, { allowedClis: settings.allowedClis }) : [];
     const shouldSpawnTasks = Boolean(
       spawnShipperTasks &&
       session.shop &&
       shopRole?.id === 'shipper' &&
       !isTaskSubAgent &&
-      !automation &&
       !readOnly &&
       flow.stage === 'prepare' &&
       flow.action === 'ship' &&
       !flow.craftOnly
     );
     if (shouldSpawnTasks) {
+      if (automation && (!delegated || !prepareOrder || session.parentId !== automation.managerId))
+        throw Error('定时发货只能由所属管家派单');
+      const clis = singleArtwork ? [] : await detectClis(false,{cachedOnly:true}).catch(() => []);
+      const cliPool = buildCliWorkerPool(clis, session.modelId, { allowedClis: settings.allowedClis });
       const pendingOrders = flow.orders.filter(o => !o.status);
       if(!singleArtwork) for (const order of pendingOrders) {
         deadline.throwIfAborted();
         try { await inspectOrderListingIds(order, deadline); } catch { deadline.throwIfAborted(); }
       }
       const plan = planListingWaves(pendingOrders, { maxOrders: MAX_PARALLEL_ORDERS, cliPool });
-      await spawnShipperTasks({ parentSession: session, plan, flow, event, models:cliModels(clis) });
+      deadline.throwIfAborted();
+      await spawnShipperTasks({ parentSession: session, plan, flow, event, models:cliModels(clis),
+        automation, shopDisplayName });
       flow.stage = 'done';
       return;
     }
@@ -585,7 +587,7 @@ export async function runTurn({session,settings,signal,event,commitCompaction,lo
       }
       throw lastError || Error('解析修改意见失败，请重试');
     }
-    return trackOrderWrites(recordOrderWrite=>runOrderBatch({batch:flow,history:session.history,workspace:getWorkspace(),signal:deadline,event,match,interpretReview,reviewInscription,reviewVisual,reviewPending,recordOrderWrite,onShipmentCheck,onArtworkStart,recheckOrderIds,retryOrderIds,correctInscription,cliPool,soloWorker:isTaskSubAgent}));
+    return trackOrderWrites(recordOrderWrite=>runOrderBatch({batch:flow,history:session.history,workspace:getWorkspace(),signal:deadline,event,match,interpretReview,reviewInscription,reviewVisual,reviewPending,recordOrderWrite,onShipmentCheck,onArtworkStart,recheckOrderIds,retryOrderIds,correctInscription}));
   }
   const confirmed = actionActive() && !delegated && !automation && flow.askedIn &&
     ['sample','samples','final'].includes(flow.stage) && orderConfirmation(flow,user,history);

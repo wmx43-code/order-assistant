@@ -63,6 +63,7 @@ api.updater = {
   download: () => ipcRenderer.invoke('agent:downloadUpdate'),
   cancelDownload: () => ipcRenderer.invoke('agent:cancelUpdateDownload'),
   install: () => ipcRenderer.invoke('agent:installUpdate'),
+  updateAndRestart: () => ipcRenderer.invoke('agent:updateAndRestart'),
   openDownload: kind => ipcRenderer.invoke('agent:openUpdateDownload', kind),
 };
 api.connectors = {

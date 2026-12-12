@@ -54,7 +54,7 @@ npm version patch
 git push origin main --tags
 ```
 
-所有已安装客户端将在下次启动或点击「设置 → 检查更新」时自动收到新版本下载提醒。
+工作台启动 5 秒后检查更新，之后每 30 分钟检查一次。发现新版本时，点击右上角的「更新至 v…」即可下载，校验通过后自动重启安装。也可在「设置 → 检查更新」中手动检查。
 
 Mac 自动更新使用 ZIP 包。发布时在 Linux 构建机上交叉打包，解压后检查处理器架构、图像处理依赖、应用入口及内置技能。需要额外的 DMG 磁盘映像时，可在 GitHub Actions 里运行 [Build optional Mac disk images](.github/workflows/mac-update.yml)，填入已发布的版本标签。该工作流使用 macOS 构建机，只追加两种架构的 DMG 文件。
 

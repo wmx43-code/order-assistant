@@ -4,8 +4,7 @@ import { reviewedProductExample } from '../../lib/canva-editor.mjs';
 import { isCurrentShopArtwork } from '../../lib/canva-layout.mjs';
 import { missingShopCanvaMaterial } from '../../lib/shop-canva-project.mjs';
 import { artworkProcessQuestion, artworkProcessReply } from '../sku/artwork-categories.mjs';
-import { startOrderAction, orderActionStep, prepareShipment, shipmentListings, shipmentCanvaProject, exportFiles, applyOrderRevision, submitConfirmedOrder, prepareShipmentConfirmation, canInterpretOrderReply, orderConfirmation, listingRetryOrderId, recordListingVerification, beginInscriptionCorrection, reviewShipmentInscription, inscriptionQuestion, inspectOrderListingIds } from './order-actions.mjs';
-import { MAX_PARALLEL_ORDERS, formatBatchDispatchSummary, planListingWaves } from './batch-planner.mjs';
+import { startOrderAction, orderActionStep, prepareShipment, shipmentListings, shipmentCanvaProject, exportFiles, applyOrderRevision, submitConfirmedOrder, prepareShipmentConfirmation, canInterpretOrderReply, orderConfirmation, listingRetryOrderId, recordListingVerification, beginInscriptionCorrection, reviewShipmentInscription, inscriptionQuestion } from './order-actions.mjs';
 
 export function startOrderActions({envId,orderIds,action}) {
   if(!Array.isArray(orderIds) || !orderIds.length)throw Error('请选择要操作的订单');
@@ -211,7 +210,7 @@ function failureSummary(orders) {
   return failed.length?`失败 ${failed.length} 单（${failed.map(o=>`#${o.orderId} ${o.error}`).join('；')}）。`:'';
 }
 
-export async function runOrderBatch({batch,history,workspace,signal,event,match,interpretReview,reviewInscription,reviewVisual,reviewPending,recordOrderWrite,onShipmentCheck,onArtworkStart,recheckOrderIds,retryOrderIds,correctInscription,cliPool=[],maxParallelOrders=MAX_PARALLEL_ORDERS,inspectListings,soloWorker=false}) {
+export async function runOrderBatch({batch,history,workspace,signal,event,match,interpretReview,reviewInscription,reviewVisual,reviewPending,recordOrderWrite,onShipmentCheck,onArtworkStart,recheckOrderIds,retryOrderIds,correctInscription,worker=null}) {
   const sharedListings=new Map();
   const displayed=new Set();
   const msg=history.findLast(m=>m.role==='user');
@@ -370,118 +369,17 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
       }
     }
   }));
-  const announceWaveWorkers = (wave, showAlways = false) => {
-    if (!showAlways && wave.orderCount <= 1 && !wave.workers[0]?.cli) return;
-    for (const worker of wave.workers) {
-      const shopPrefix = worker.shopLabel ? `${worker.shopLabel} · ` : '';
-      let scope;
-      if (worker.orders.length > 1 && worker.sharedByImages) {
-        scope = `${shopPrefix}同店铺${worker.listingLabel} · ${worker.orders.length} 单`;
-      } else if (worker.orders.length > 1 && worker.listingIds.length) {
-        scope = `${shopPrefix}同 ${worker.listingLabel} · ${worker.orders.length} 单`;
-      } else if (worker.listingIds.length) {
-        scope = `${shopPrefix}${worker.listingLabel}`;
-      } else {
-        scope = `${shopPrefix}独立商品`;
-      }
-      for (const order of worker.orders) {
-        say(`#${order.orderId} 已分配给${worker.workerLabel}（${worker.cliName} · ${scope}）。\n\n`);
-      }
-    }
-  };
-  const renderInListingWaves = async listedOrders => {
-    if (!listedOrders.length) return;
-    if (soloWorker) {
-      for (const order of listedOrders) {
-        signal.throwIfAborted();
-        await renderListed(order, null);
-      }
-      return;
-    }
-    const renderPlan = planListingWaves(listedOrders, { maxOrders: maxParallelOrders, cliPool });
-    for (const wave of renderPlan.waves) {
-      await Promise.all(wave.workers.map(async worker => {
-        for (const order of worker.orders) {
-          signal.throwIfAborted();
-          await renderListed(order, worker.cli);
-        }
-      }));
-    }
-  };
+  // Dispatch happens once in the shipper. A task only runs its own assigned orders.
   if(batch.stage==='prepare'){
     const pending=orders.filter(o=>!o.status);
     if(ship){
-      if (soloWorker) {
-        // 独立任务子智能体只用自身模型直接处理已分配的订单，不再二次分队或转派给其他子助理。
-        for (const order of pending) {
-          signal.throwIfAborted();
-          await prepareOneShipOrder(order, null);
-          if (!batch.craftOnly && order.status==='listed') {
-            showOrderListings([order]);
-            await renderListed(order, null);
-          }
-        }
-        if (batch.craftOnly) return finishCraftCheck();
-      } else {
-        // 发货员先按商品链接（Etsy listing）归组，单批最多并发 5 单，同款订单归同一个子助理 CLI 处理。
-        if (pending.length > 1 || cliPool.length > 0) {
-          const inspect = inspectListings || inspectOrderListingIds;
-          for (const order of pending) {
-            signal.throwIfAborted();
-            try { await inspect(order, signal); } catch { signal.throwIfAborted(); }
-          }
-        }
-        const plan = planListingWaves(pending, { maxOrders: maxParallelOrders, cliPool });
-        const showDispatch = plan.totalOrders > 1 || (plan.waves.length > 0 && Boolean(plan.waves[0].workers[0]?.cli));
-        if (showDispatch) {
-          const dispatchNote = formatBatchDispatchSummary(plan);
-          if (dispatchNote) say(`${dispatchNote}\n\n`);
-        }
-        for (const wave of plan.waves) {
-          signal.throwIfAborted();
-          announceWaveWorkers(wave, showDispatch);
-          await Promise.all(wave.workers.map(async worker => {
-            for (const order of worker.orders) {
-              signal.throwIfAborted();
-              await prepareOneShipOrder(order, worker.cli);
-            }
-          }));
-          if (batch.craftOnly) continue;
-          const waveListed = wave.workers.flatMap(w => w.orders).filter(o => o.status === 'listed');
-          if (!waveListed.length) continue;
-          showOrderListings(waveListed);
-          // 若前置扫描未拿到完整 listingId，或读完 Etsy 图册后发现同店铺不同链接实际图册一致，按最新同店铺链接与同图重新归队出图。
-          const hadPreListings = wave.workers.some(w => w.listingIds.length > 0);
-          const activeWorkersInWave = wave.workers.filter(w => w.orders.some(o => o.status === 'listed'));
-          const refinedPlan = planListingWaves(waveListed, { maxOrders: maxParallelOrders, cliPool });
-          const refinedWorkers = refinedPlan.waves.flatMap(w => w.workers);
-          const mergedByNewGalleries = refinedWorkers.length < activeWorkersInWave.length;
-          if (hadPreListings && !mergedByNewGalleries) {
-            await Promise.all(wave.workers.map(async worker => {
-              for (const order of worker.orders) {
-                if (order.status !== 'listed') continue;
-                signal.throwIfAborted();
-                await renderListed(order, worker.cli);
-              }
-            }));
-          } else {
-            if (mergedByNewGalleries) {
-              const note = formatBatchDispatchSummary(refinedPlan);
-              if (note) say(`${note}\n\n`);
-              for (const w of refinedPlan.waves) announceWaveWorkers(w, true);
-            }
-            for (const w of refinedPlan.waves) {
-              await Promise.all(w.workers.map(async worker => {
-                for (const order of worker.orders) {
-                  signal.throwIfAborted();
-                  await renderListed(order, worker.cli);
-                }
-              }));
-            }
-          }
-        }
-        if (batch.craftOnly) return finishCraftCheck();
+      for (const order of pending) {
+        signal.throwIfAborted();
+        await prepareOneShipOrder(order, worker);
       }
+      if (batch.craftOnly) return finishCraftCheck();
+      const listed = pending.filter(order=>order.status==='listed');
+      if (listed.length) showOrderListings(listed);
     }else{
       for(const order of pending)await attempt(order,async()=>{
         const result=await orderActionStep({history,orderAction:order},{},workspace,signal,{batch:true});
@@ -495,8 +393,10 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
   }
   // 旧版本停在「确认商品图」的批次也直接继续出图。
   if(ship&&['prepare','galleries'].includes(batch.stage)){
-    // 第二步：若有旧批次遗留的 listed 订单，按同 listing 归组并行出图。
-    await renderInListingWaves(orders.filter(o=>o.status==='listed'));
+    for (const order of orders.filter(o=>o.status==='listed')) {
+      signal.throwIfAborted();
+      await renderListed(order, worker);
+    }
     if(orders.some(o=>o.status==='ready')){
       const localReady = orders.filter(o => o.localComplete && ['saved', 'shipment-check'].includes(o.status));
       const extra = localReady.length ? `\n\n${idList(localReady)} 本地材料齐全并已完成申请前核对，待其余订单保存后可一并申请运单号。` : '';

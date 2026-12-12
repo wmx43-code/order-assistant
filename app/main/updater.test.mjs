@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   createUpdater,
+  startUpdateChecks,
   detectMacAppBundle,
   isAllowedUpdateUrl,
   isNewerVersion,
@@ -13,6 +14,58 @@ import {
   pickInAppAsset,
   pickReleaseAsset,
 } from './updater.mjs';
+
+test('启动五秒和每半小时检查更新，下载期间跳过，关闭后不再触发',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let checks=0, stage='idle';
+  const stop=startUpdateChecks({status:()=>({stage}),check:async()=>{checks++}});
+  t.mock.timers.tick(4999);
+  assert.equal(checks,0);
+  t.mock.timers.tick(1);
+  await Promise.resolve();
+  assert.equal(checks,1);
+  stage='downloading';
+  t.mock.timers.tick(1800000);
+  assert.equal(checks,1);
+  stage='available';
+  t.mock.timers.tick(1800000);
+  await Promise.resolve();
+  assert.equal(checks,2);
+  stop();
+  t.mock.timers.tick(1800000);
+  assert.equal(checks,2);
+});
+
+test('右上角一键更新缺少校验值时不退出，清单恢复后重试，连点只安装一次',async t=>{
+  const updatesDir=mkdtempSync(path.join(os.tmpdir(),'ow-one-click-'));
+  t.after(()=>rmSync(updatesDir,{recursive:true,force:true}));
+  const payload=Buffer.from('mock-setup');
+  const sha=createHash('sha512').update(payload).digest('base64');
+  const name='Order-Workbench-Setup-1.2.15-x64.exe';
+  const url='https://github.com/wmx43-code/order-assistant/releases/download/v1.2.15/';
+  let valid=false, quit=0, starts=0;
+  const up=createUpdater({
+    currentVersion:'1.2.14',platform:'win32',arch:'x64',updatesDir,quitDelayMs:0,
+    quitApp:()=>{quit++},
+    spawnImpl:(_file,args)=>{starts++;assert.deepEqual(args,['/S','--updated','--force-run']);},
+    fetchImpl:async target=>{
+      if (target.endsWith('/releases/latest')) return Response.json({tag_name:'v1.2.15',
+        assets:[name,'latest.yml'].map(name=>({name,browser_download_url:url+name}))});
+      if (target.endsWith('latest.yml')) return new Response(valid ? `path: ${name}\nsha512: ${sha}` : '');
+      return new Response(payload);
+    },
+  });
+  await up.check();
+  await assert.rejects(up.downloadAndRestart(),/SHA-512/);
+  assert.equal(starts,0);
+  assert.equal(quit,0);
+  valid=true;
+  const [a,b]=await Promise.all([up.downloadAndRestart(),up.downloadAndRestart()]);
+  assert.equal(a.mode,'win-nsis');
+  assert.deepEqual(a,b);
+  assert.equal(starts,1);
+  assert.equal(quit,1);
+});
 
 test('版本号比较识别正式版升级与预发布版', () => {
   assert.equal(isNewerVersion('1.0.1', '1.0.0'), true);
@@ -366,7 +419,7 @@ test('macOS 打包应用使用 zip 替换脚本实现应用内无缝重启更新
     assert.equal(downloaded.stage, 'ready');
     assert.equal(downloaded.verified, true);
 
-    const installRes = await updater.installAndRestart();
+    const installRes = await updater.downloadAndRestart();
     assert.equal(installRes.ok, true);
     assert.equal(installRes.mode, 'macos-zip-swap');
     assert.equal(spawns.length, 1);

@@ -259,6 +259,25 @@ function closeStream(stream) {
   });
 }
 
+export function startUpdateChecks(updater) {
+  let stopped = false;
+  let timer;
+  const schedule = delay => {
+    timer = setTimeout(async () => {
+      try {
+        if (!['downloading','verifying','installing','checking'].includes(updater.status().stage)) await updater.check();
+      } catch (error) {
+        console.warn('检查更新失败', error.message);
+      } finally {
+        if (!stopped) schedule(30 * 60 * 1000);
+      }
+    }, delay);
+    timer.unref?.();
+  };
+  schedule(5000);
+  return () => { stopped = true; clearTimeout(timer); };
+}
+
 export function createUpdater({
   currentVersion,
   platform = process.platform,
@@ -276,6 +295,7 @@ export function createUpdater({
   quitApp,
 } = {}) {
   let activeDownloadPromise = null;
+  let restartPromise = null;
   let activeAbort = null;
   let manifestUrl = null;
   let assetSize = 0;
@@ -369,7 +389,7 @@ export function createUpdater({
 
   async function check() {
     const checkedAt = new Date().toISOString();
-    const busy = latestState.stage === 'downloading' || latestState.stage === 'verifying' || latestState.stage === 'installing';
+    const busy = ['checking','downloading','verifying','installing'].includes(latestState.stage);
     if (busy) return status();
 
     cleanupInstalledUpdates();
@@ -476,6 +496,7 @@ export function createUpdater({
 
   async function download() {
     if (activeDownloadPromise) return activeDownloadPromise;
+    if (['checking','installing'].includes(latestState.stage)) throw Error('正在检查或安装更新，请稍候');
     if (!updatesDir) throw Error('当前环境未配置应用内更新目录');
 
     activeDownloadPromise = (async () => {
@@ -594,7 +615,8 @@ export function createUpdater({
 
         const expectedSha = await expectedShaPromise;
         const actualSha = hash.digest('base64');
-        if (expectedSha && actualSha !== expectedSha) {
+        if (!expectedSha) throw Error('未取得此安装包的 SHA-512 校验值，请稍后重试');
+        if (actualSha !== expectedSha) {
           safeUnlink(partPath);
           throw Error('安装包完整性校验失败（SHA-512 不匹配），请重试');
         }
@@ -642,9 +664,8 @@ export function createUpdater({
         throw error;
       } finally {
         activeAbort = null;
-        activeDownloadPromise = null;
       }
-    })();
+    })().finally(() => { activeDownloadPromise = null; });
 
     return activeDownloadPromise;
   }
@@ -674,7 +695,7 @@ export function createUpdater({
 
   async function installAndRestart() {
     const filePath = latestState.downloadedPath;
-    if (latestState.stage !== 'ready' || !filePath || !existsSync(filePath)) {
+    if (latestState.stage !== 'ready' || !latestState.verified || !filePath || !existsSync(filePath)) {
       throw Error('安装包尚未就绪，请先下载更新');
     }
 
@@ -682,10 +703,14 @@ export function createUpdater({
 
     try {
       if (platform === 'win32') {
-        const child = spawnImpl(filePath, [], {
+        const child = spawnImpl(filePath, ['/S', '--updated', '--force-run'], {
           detached: true,
           stdio: 'ignore',
-          windowsHide: false,
+          windowsHide: true,
+        });
+        if (child?.once) await new Promise((resolve,reject) => {
+          child.once('spawn',resolve);
+          child.once('error',reject);
         });
         child?.unref?.();
         scheduleQuit();
@@ -739,5 +764,18 @@ export function createUpdater({
     return { ok: true, url: target };
   }
 
-  return { check, status, download, cancelDownload, installAndRestart, openDownload, cleanup: cleanupInstalledUpdates };
+  function downloadAndRestart() {
+    if (restartPromise) return restartPromise;
+    restartPromise = (async () => {
+      if (!manifestUrl || latestState.stage === 'error') await check();
+      if (!latestState.hasUpdate || !latestState.downloadUrl || !manifestUrl)
+        throw Error('当前系统的更新包或校验清单尚未发布，请稍后重试');
+      const result = await download();
+      if (result.stage !== 'ready') return {ok:false, mode:'cancelled'};
+      return installAndRestart();
+    })().finally(() => { restartPromise = null; });
+    return restartPromise;
+  }
+
+  return { check, status, download, cancelDownload, installAndRestart, downloadAndRestart, openDownload, cleanup: cleanupInstalledUpdates };
 }

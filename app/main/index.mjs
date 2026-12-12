@@ -49,7 +49,7 @@ import { removeAvatarFile, saveAvatarFromFile } from './avatars.mjs';
 import { readKefuThreadArchive, readKefuThreadImageDataUrl } from './kefu-threads.mjs';
 import { listWorkspace, workspacePath } from './workspace.mjs';
 import { configureOrderCache, getOrderDetail, getOrderStates, getStatus, openDxmEdge, browserStatus, browserOpen, serial } from '../tools/orders-tools.mjs';
-import { createUpdater } from './updater.mjs';
+import { createUpdater, startUpdateChecks } from './updater.mjs';
 import { captionColors, windowChrome } from './window-bar.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -60,8 +60,9 @@ const preloadPath = usesBundledLayout ? bundledPreload : path.join(root, 'preloa
 const renderer = usesBundledLayout ? bundledRenderer : path.join(root, 'renderer-orca', 'dist', 'index.html');
 const rendererUrl = pathToFileURL(renderer).href;
 const running = new Map();
+const shipperWaves = new Map();
 const reviewCards = new WeakMap();
-let win, store, dispatcher, automations, automationTimer, attachments, declareSettings, logisticsSettings, productSheetSettings, updater, updateTimer;
+let win, store, dispatcher, automations, automationTimer, attachments, declareSettings, logisticsSettings, productSheetSettings, updater, stopUpdateChecks;
 function notify(channel,managerId) {
   if (win && !win.isDestroyed()) win.webContents.send(channel,{managerId});
 }
@@ -179,6 +180,7 @@ async function refreshAfterOrderControl({browser,envId,url}) {
 function setShops(managerId, envIds) { return store.setShops(managerId,envIds,dispatcher.shopBusy); }
 function stopSession(id) {
   running.get(id)?.abort();
+  for (const batch of shipperWaves.get(id) || []) batch.abort();
   dispatcher.stop(id);
 }
 function removeManager(id) {
@@ -210,7 +212,7 @@ function deriveTaskStatus(session, terminal) {
   return { status: 'done', statusText: '空闲' };
 }
 
-async function spawnShipperTasks({ parentSession, plan, flow, event, models=[] }) {
+async function spawnShipperTasks({ parentSession, plan, flow, event, models=[], automation, shopDisplayName }) {
   const envId = flow.orders[0]?.envId || parentSession.shop?.envId;
   const waveEntries = [];
   const summaryTasks = [];
@@ -234,6 +236,7 @@ async function spawnShipperTasks({ parentSession, plan, flow, event, models=[] }
             : `${shopPrefix}独立商品`;
       const taskMeta = {
         ...(flow.taskId && {dispatchId:flow.taskId}),
+        ...(automation && {automationId:automation.id}),
         workerLabel: worker.workerLabel,
         cliName: worker.cliName,
         listingLabel: scope,
@@ -277,6 +280,8 @@ async function spawnShipperTasks({ parentSession, plan, flow, event, models=[] }
     waveEntries.push({ waveIndex: wave.waveIndex, children: waveChildren });
   }
 
+  // Once the handoff is complete only the child sessions own the order steps.
+  flow.stage = 'done';
   emit(null, { type: 'sessions-changed' });
   if (parentSession.parentId) itemsChanged(parentSession.parentId);
   const dispatchText = formatBatchDispatchSummary(plan);
@@ -299,19 +304,35 @@ async function spawnShipperTasks({ parentSession, plan, flow, event, models=[] }
     },
   });
 
-  // 按波次并行启动各任务子智能体（单批总并发不超过 5 单），且不阻塞发货员主会话。
-  void (async () => {
+  // The dispatch receipt returns immediately. Stopping the shipper also cancels queued waves.
+  const controller = new AbortController();
+  const groups = shipperWaves.get(parentSession.id) ?? new Set();
+  shipperWaves.set(parentSession.id,groups);
+  groups.add(controller);
+  async function runWaves() {
     for (const wave of waveEntries) {
       await Promise.allSettled(wave.children.map(async ({ child, startText }) => {
         if (!store.sessions.has(child.id)) return;
+        if (controller.signal.aborted) {
+          child.taskMeta = { ...child.taskMeta, status: 'failed', statusText: '已停止', updatedAt: Date.now() };
+          store.save(child);
+          return;
+        }
         try {
-          await beginTurn(child.id, startText, undefined, false, { skill: orderSkill(child.orderAction) });
+          await beginTurn(child.id, startText, controller.signal, false,
+            { skill: orderSkill(child.orderAction), automation, displayName:shopDisplayName });
         } catch (err) {
           console.warn('任务子智能体执行结束', child.id, err?.message || err);
         }
       }));
     }
-  })();
+  }
+  void runWaves().finally(() => {
+    groups.delete(controller);
+    if (!groups.size) shipperWaves.delete(parentSession.id);
+    emit(null, { type: 'sessions-changed' });
+    if (parentSession.parentId) itemsChanged(parentSession.parentId);
+  });
 }
 
 function beginTurn(id, text, parentSignal, readOnly = false, context = {}) {
@@ -378,6 +399,13 @@ function beginTurn(id, text, parentSignal, readOnly = false, context = {}) {
       }
       signal.throwIfAborted();
       if (!ids.length) { event({type:'text-delta',text:`本店没有${group}订单。`}); return; }
+      if (context.unassignedOrders) {
+        ids = context.unassignedOrders(ids);
+        if (!ids.length) {
+          event({type:'text-delta',text:'本次订单均有原任务，已沿用原会话，未重复派单。'});
+          return;
+        }
+      }
       s.orderAction = {...startOrderActions({envId:s.shop.envId,orderIds:ids,action:context.prepareAction}),taskId:context.taskId};
     }
     const receipts = [];
@@ -789,6 +817,7 @@ const methods = {
   downloadUpdate: () => updater.download(),
   cancelUpdateDownload: () => updater.cancelDownload(),
   installUpdate: () => updater.installAndRestart(),
+  updateAndRestart: () => updater.downloadAndRestart(),
   openUpdateDownload: kind => updater.openDownload(kind),
   async getConnectors(refresh = false) {
     const clis = await detectClis(refresh === true);
@@ -941,7 +970,8 @@ else {
       onProgress: progress => emit(null, { type: 'product-sheet-import', ...progress }),
     });
     dispatcher = shopDispatcher({store, runChild:beginTurn, emit,itemsChanged,shopInfo:envId=>shopCatalog().find(s=>s.envId===envId),
-      isRunning:id=>running.has(id), interrupt:id=>running.get(id)?.abort(), hasReviewCard:id=>Boolean(reviewCards.get(store.sessions.get(id))?.size)});
+      isRunning:id=>running.has(id), hasWaves:id=>shipperWaves.has(id), interrupt:stopSession,
+      hasReviewCard:id=>Boolean(reviewCards.get(store.sessions.get(id))?.size)});
     automations = automationStore(app.getPath('userData'),{
       getManager:id=>store.sessions.get(id), busy:id=>running.has(id) || dispatcher.busy(id),
       changed:id=>notify('automations:changed',id),
@@ -976,18 +1006,13 @@ else {
     void detectClis().catch(()=>{});
     await createWindow();
     if (process.env.ORDER_ACTION_REHEARSAL !== '1') {
-      updateTimer = setTimeout(() => {
-        void updater.check().then(result => {
-          if (result.hasUpdate) emit(null, { type: 'update-available', update: result });
-        }).catch(() => {});
-      }, 5000);
-      updateTimer.unref();
+      stopUpdateChecks = startUpdateChecks(updater);
     }
   }).catch(err => { console.error('Order Workbench 启动失败', err.message); app.exit(1); });
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) void createWindow();
     else if (win && !win.isDestroyed()) win.show();
   });
-  app.on('before-quit', () => { clearTimeout(updateTimer); clearInterval(automationTimer); dispatcher?.stop(); for (const controller of running.values()) controller.abort(); void closeActiveBidiSessions().catch(() => {}); });
+  app.on('before-quit', () => { stopUpdateChecks?.(); clearInterval(automationTimer); dispatcher?.stop(); for (const batch of shipperWaves.values()) for (const controller of batch) controller.abort(); for (const controller of running.values()) controller.abort(); void closeActiveBidiSessions().catch(() => {}); });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 }

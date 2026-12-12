@@ -124,6 +124,33 @@ small {
   width: 15px;
   height: 15px;
 }
+.window-bar .window-update {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 10px;
+  height: 23px;
+  color: var(--accent);
+  background: var(--tint);
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.window-bar .window-update:disabled {
+  opacity: 1;
+}
+.window-bar .window-update:hover:not(:disabled) {
+  color: var(--background);
+  background: var(--accent);
+}
+.window-update svg {
+  width: 13px;
+  height: 13px;
+}
 .window-bar + .desktop {
   border-top: 1px solid var(--line);
 }

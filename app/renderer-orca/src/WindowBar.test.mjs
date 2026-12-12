@@ -30,5 +30,14 @@ test('窗口顶栏仅显示前进和后退，保留先打开技能再加载会�
     }))
     assert.deepEqual([...html.matchAll(/<button[^>]*aria-label="([^"]+)"/g)].map(m => m[1]), ['后退','前进'])
     assert.doesNotMatch(html, /文件|编辑|视图|帮助|切换左栏|切换右栏/)
+    const withUpdate = (stage,percent=0) => renderToStaticMarkup(createElement(WindowBar, {
+      bar: { platform }, w: { rootId: '', selected: '', sessions: [], api:{updater:{updateAndRestart(){}}} },
+      update: {hasUpdate:true,latestVersion:'1.2.15',downloadUrl:'https://github.com/example',stage,percent},
+    }))
+    assert.match(withUpdate('available'), /更新至 v1\.2\.15/)
+    assert.match(withUpdate('downloading',42), /window-update" disabled=""[^>]*>.*下载中 42%/)
+    assert.match(withUpdate('verifying'), /正在校验/)
+    assert.match(withUpdate('installing'), /正在重启/)
+    assert.match(withUpdate('error'), /重试更新/)
   }
 })

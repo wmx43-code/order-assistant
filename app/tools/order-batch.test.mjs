@@ -10,6 +10,7 @@ import { shopArtworkLayoutVersion } from '../../lib/canva-layout.mjs';
 import { ArtworkListingError } from '../../lib/order-artwork.mjs';
 import { readShopSettings } from '../shops/shop-settings.mjs';
 import { listingVerificationEntries } from './order-actions.mjs';
+import { planListingWaves, formatBatchDispatchSummary } from './batch-planner.mjs';
 
 const batchHref = new URL('./order-batch.mjs', import.meta.url).href;
 let hooks, runOrderBatch;
@@ -527,6 +528,21 @@ test('演练申请不算已申请，真实成功才记完成', async t => {
   assert.ok(texts.some(text => text.includes('#99：店小秘已接受运单号申请。')));
 });
 
+// Exercise the planner and run each group as its own batch, as the desktop dispatch does.
+async function runAssignedTasks({batch, cliPool, inspectListings, ...options}) {
+  for (const order of batch.orders) await inspectListings(order);
+  const plan=planListingWaves(batch.orders,{cliPool});
+  for (const wave of plan.waves) {
+    assert.ok(wave.orderCount <= 5);
+    await Promise.all(wave.workers.map(async group=>{
+      const child={...batch,orders:group.orders};
+      await runOrderBatch({...options,batch:child,worker:group.cli});
+      assert.equal(child.stage,'samples');
+    }));
+  }
+  return formatBatchDispatchSummary(plan);
+}
+
 test('批量出图按同 listing 分给同一个子助理 CLI，不同 listing 多 CLI 并行且单批最多 5 单', async t => {
   t.after(() => { delete globalThis.batchPrepare; delete globalThis.batchListings; delete globalThis.batchStep; });
   const listingByOrder = {
@@ -565,7 +581,7 @@ test('批量出图按同 listing 分给同一个子助理 CLI，不同 listing �
   ];
   const batch = shipBatch(Object.keys(listingByOrder));
   const events = [];
-  await runOrderBatch({
+  const summary = await runAssignedTasks({
     batch,
     history: [{ role: 'user', id: 'u1', text: '开始批量出图' }],
     workspace: 'workspace',
@@ -576,7 +592,6 @@ test('批量出图按同 listing 分给同一个子助理 CLI，不同 listing �
     cliPool,
     inspectListings: async order => { order.listingIds = [listingByOrder[order.orderId]]; return order.listingIds; },
   });
-  assert.equal(batch.stage, 'samples');
   assert.ok(batch.orders.every(o => o.status === 'ready'));
   // 同 listing 的 50001 和 50002 分配给同一个 CLI
   assert.equal(assignedCli['50001'], assignedCli['50002']);
@@ -584,9 +599,10 @@ test('批量出图按同 listing 分给同一个子助理 CLI，不同 listing �
   assert.notEqual(assignedCli['50001'], assignedCli['50003']);
   assert.ok(peakActive >= 2 && peakActive <= 5, `期望并发在 2..5 之间，实际 ${peakActive}`);
   const text = events.filter(e => e.type === 'text-delta').map(e => e.text).join('');
-  assert.match(text, /发货员已完成同店铺链接与同图分队（共 7 单，单批最多 5 单并行，分 2 批执行）/);
-  assert.match(text, /#50001 已分配给子助理 1（Claude Code · 同 Listing 4558458033 · 2 单）/);
-  assert.match(text, /#50003 已分配给子助理 2（Codex · Listing 4596614120）/);
+  assert.match(summary, /发货员已完成同店铺链接与同图分队（共 7 单，单批最多 5 单并行，分 2 批执行）/);
+  assert.equal(assignedCli['50001'],'claude');
+  assert.equal(assignedCli['50003'],'codex');
+  assert.doesNotMatch(text, /已分配给子助理|已完成同店铺链接与同图分队/);
 });
 
 test('批量出图在同店铺不同 listing 但店铺图片一致时归入同一子助理队伍', async t => {
@@ -618,7 +634,7 @@ test('批量出图在同店铺不同 listing 但店铺图片一致时归入同�
   ];
   const batch = shipBatch(Object.keys(metaByOrder));
   const events = [];
-  await runOrderBatch({
+  const summary = await runAssignedTasks({
     batch,
     history: [{ role: 'user', id: 'u1', text: '开始批量出图' }],
     workspace: 'workspace',
@@ -636,11 +652,9 @@ test('批量出图在同店铺不同 listing 但店铺图片一致时归入同�
       return order.listingIds;
     },
   });
-  assert.equal(batch.stage, 'samples');
   assert.equal(assignedCli['60001'], assignedCli['60002']);
   assert.notEqual(assignedCli['60001'], assignedCli['60003']);
-  const text = events.filter(e => e.type === 'text-delta').map(e => e.text).join('');
-  assert.match(text, /DemoShop · 同店铺同图链接（810001 \/ 810002）/);
+  assert.match(summary, /DemoShop · 同店铺同图链接（810001 \/ 810002）/);
 });
 
 test('任务子智能体 soloWorker 模式只能自己执行，不再二次分队或转派给其他子助理', async t => {

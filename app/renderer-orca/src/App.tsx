@@ -38,7 +38,7 @@ import {
   SidebarSectionHeader,
 } from './Shell'
 import { Chat } from './Chat'
-import { WindowBar } from './WindowBar'
+import { WindowBar, UpdateButton } from './WindowBar'
 import { ManagerTasks } from './ManagerTasks'
 import { SkillList, SkillView, useSkills } from './Skills'
 import { SubAgents, type RoleDialogTarget } from './SubAgents'
@@ -225,7 +225,7 @@ export function App({ api }: { api: AgentApi }) {
   const env = environment(w.status)
   return (
     <div className="app">
-      {api.windowBar && <WindowBar bar={api.windowBar} w={w} dark={dark}
+      {api.windowBar && <WindowBar bar={api.windowBar} w={w} dark={dark} update={update}
         skills={showSkills} showSkills={setShowSkills} />}
       <div className="desktop" data-skills-view={showSkills ? '' : undefined}>
         <nav className="rail" aria-label="主导航">
@@ -643,41 +643,7 @@ export function App({ api }: { api: AgentApi }) {
           本地工作区
         </span>
         <div>
-          {update?.hasUpdate && update.latestVersion && api.updater && (
-            <button
-              title={
-                update.stage === 'ready'
-                  ? `点击立即安装 v${update.latestVersion} 并重启`
-                  : update.stage === 'downloading'
-                    ? '点击打开设置查看下载进度'
-                    : update.assetName
-                      ? `在应用内下载并更新 ${update.assetName}`
-                      : '在应用内下载新版本'
-              }
-              onClick={() => {
-                if (update.stage === 'ready' && api.updater?.install) {
-                  void api.updater.install().catch(w.report)
-                } else if (update.stage === 'downloading' || update.stage === 'verifying' || update.stage === 'installing') {
-                  open('settings')
-                } else if (api.updater?.download) {
-                  void api.updater.download().catch(w.report)
-                } else {
-                  void api.updater?.openDownload('asset').catch(w.report)
-                }
-              }}
-            >
-              <i className={`dot ${update.stage === 'ready' ? 'green' : 'amber'}`} />
-              {update.stage === 'ready'
-                ? `v${update.latestVersion} 已就绪 · 重启安装`
-                : update.stage === 'downloading'
-                  ? `更新下载中 ${update.percent || 0}%`
-                  : update.stage === 'verifying'
-                    ? '正在校验更新…'
-                    : update.stage === 'installing'
-                      ? '正在重启安装…'
-                      : `新版本 v${update.latestVersion} · 立即更新`}
-            </button>
-          )}
+          {!api.windowBar && <UpdateButton w={w} update={update} />}
           {env.map((s) => (
             <button
               key={s.label}

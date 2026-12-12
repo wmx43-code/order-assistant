@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
-import type { AgentApi } from './api'
+import { ArrowDownToLine, ChevronLeft, ChevronRight, LoaderCircle, RotateCw } from 'lucide-react'
+import type { AgentApi, UpdateStatus } from './api'
 import type { Workbench } from './useWorkbench'
 import { IconButton } from './Shell'
 
@@ -18,9 +18,40 @@ export function visit(trail: Trail, page: Visit): Trail {
   return { pages, index: pages.length - 1 }
 }
 
-export function WindowBar({ bar, w, dark, skills, showSkills }: {
+export function UpdateButton({ w, update }: { w: Workbench; update?: UpdateStatus | null }) {
+  const [starting, setStarting] = useState(false)
+  if (!update?.hasUpdate || !update.latestVersion || !update.downloadUrl || !w.api.updater?.updateAndRestart) return null
+  const { stage, latestVersion, error } = update
+  const busy = starting || ['checking', 'downloading', 'verifying', 'installing'].includes(stage || '')
+  const retry = !busy && (stage === 'error' || (stage === 'ready' && !!error))
+  const Icon = busy ? LoaderCircle : retry || stage === 'ready' ? RotateCw : ArrowDownToLine
+  const text = stage === 'downloading' ? `下载中 ${update.percent || 0}%`
+    : stage === 'verifying' ? '正在校验'
+    : stage === 'installing' ? '正在重启'
+    : busy ? '准备更新'
+    : retry ? '重试更新'
+    : stage === 'ready' ? '重启更新'
+    : `更新至 v${latestVersion}`
+  const start = w.api.updater.updateAndRestart
+  return <button type="button" className="window-update" disabled={busy} aria-live="polite"
+    title={error || `下载 v${latestVersion} 并自动重启安装`}
+    onClick={async () => {
+      if (busy) return
+      setStarting(true)
+      try {
+        const result = await start()
+        if (result.mode === 'open-file') w.setNotice('已打开安装包，请手动完成更新。')
+      } catch (err) { w.report(err) }
+      finally { setStarting(false) }
+    }}>
+    <Icon className={busy ? 'animate-spin' : ''} aria-hidden="true" />{text}
+  </button>
+}
+
+export function WindowBar({ bar, w, dark, skills, showSkills, update }: {
   bar: NonNullable<AgentApi['windowBar']>
   w: Workbench
+  update?: UpdateStatus | null
   dark: boolean
   skills: boolean
   showSkills: (value: boolean) => void
@@ -69,6 +100,7 @@ export function WindowBar({ bar, w, dark, skills, showSkills }: {
     <header className="window-bar" data-platform={bar.platform} aria-label="窗口标题栏">
       <IconButton label="后退" disabled={back < 0} onClick={() => go(back)}><ChevronLeft /></IconButton>
       <IconButton label="前进" disabled={forward < 0} onClick={() => go(forward)}><ChevronRight /></IconButton>
+      <UpdateButton w={w} update={update} />
     </header>
   )
 }

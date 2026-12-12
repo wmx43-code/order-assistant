@@ -62,7 +62,7 @@ export const setShopsTool = {
 };
 
 export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, shopInfo = ()=>null,
-  isRunning = ()=>false, interrupt = ()=>{}, hasReviewCard = ()=>false }) {
+  isRunning = ()=>false, hasWaves = ()=>false, interrupt = ()=>{}, hasReviewCard = ()=>false }) {
   const queue = [], active = new Set(), pending = new Map(), permissions = new Map();
   const forSession = id => [...pending.values()].filter(p => id === undefined || p.managerId === id || p.childId === id);
   const children = manager => [...store.sessions.values()].filter(s => s.shop && !s.taskParentId && s.parentId === manager.id && manager.managedShops.includes(s.shop.envId));
@@ -189,16 +189,42 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
     const taskSignal = signal && waitForReceipt ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     async function run() {
       let summary = '', error = null;
+      // A later timer must not redraw a sample, restart a stopped task or replace an approval.
+      const reused = new Map();
+      function unassignedOrders(ids) {
+        const remaining = new Set(ids);
+        for (const s of store.sessions.values()) {
+          if (s.taskParentId !== child.id || !owns(manager,s) || s.orderAction?.action !== 'ship') continue;
+          if (!isRunning(s.id) && s.orderAction.stage === 'done' && s.taskMeta?.status !== 'waiting') continue;
+          const matches = (s.orderAction.orders || []).filter(o => remaining.delete(o.orderId)).map(o => o.orderId);
+          if (matches.length) reused.set(s.id,matches);
+        }
+        return [...remaining];
+      }
       try {
         taskSignal.throwIfAborted();
         if (child.orderAction && child.orderAction.stage !== 'done') throw Error('该店订单流程正在等待用户处理，请先在管家「店铺任务」中处理原任务');
         const queryOnly = readOnly === true || Boolean(automation && !prepareAction && !isArtTask(automation));
-        summary = await runChild(child.id, text, taskSignal, queryOnly, {prepareAction,orderIds,taskId,automation,displayName:item.shop.displayName});
+        summary = await runChild(child.id, text, taskSignal, queryOnly, {prepareAction,orderIds,taskId,automation,displayName:item.shop.displayName,
+          ...(prepareAction === 'ship' && {unassignedOrders})});
         taskSignal.throwIfAborted();
       } catch (err) { error = taskSignal.aborted ? '已停止' : err.message; }
-      const tasks = [...store.sessions.values()].filter(s=>s.taskParentId===child.id && s.taskMeta?.dispatchId===taskId && owns(manager,s)).map(taskInfo);
-      if (tasks.length && !error) summary = `已分配 ${tasks.length} 个任务，共 ${tasks.reduce((n,t)=>n+t.orderIds.length,0)} 单。进度及确认卡可在管家「店铺任务」中查看。`;
-      const waiting = child.orderAction?.taskId === taskId && child.orderAction.stage !== 'done';
+      const tasks = [...store.sessions.values()].filter(s=>s.taskParentId===child.id && owns(manager,s) &&
+        (s.taskMeta?.dispatchId===taskId || reused.has(s.id))).map(s=>{
+        const info=taskInfo(s), selected=reused.get(s.id);
+        if (!selected) return info;
+        return {...info,reused:true,orderIds:selected,orders:info.orders.filter(o=>selected.includes(o.orderId))};
+      });
+      if (tasks.length && !error) {
+        const prior = tasks.filter(t=>t.reused).length;
+        const assigned = tasks.length - prior;
+        const failed = tasks.filter(t=>!t.reused && t.status==='failed').length;
+        summary = [assigned && `已分配 ${assigned} 个任务`,prior && `沿用 ${prior} 个原任务`,
+          `共 ${tasks.reduce((n,t)=>n+t.orderIds.length,0)} 单`,failed && `${failed} 个任务失败`].filter(Boolean).join('，') +
+          '。进度及确认卡可在管家「店铺任务」中查看。';
+        if (failed && failed === assigned) error = summary;
+      }
+      const waiting = tasks.some(t=>t.status==='waiting') || (child.orderAction?.taskId === taskId && child.orderAction.stage !== 'done');
       const receipt = { taskId, childId:child.id, shop:child.shop, shopRole:role.id, roleName:role.name, ok:error === null, summary, error,
         ...(tasks.length && {tasks}),
         item:{...item,updatedAt:Date.now(),status:error ? 'failed' : waiting ? 'needs-user' : 'done'} };
@@ -259,7 +285,7 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
     const child = findChild(manager,ownedShop(manager,shop),role);
     if (!child) throw Error(`该店铺未添加${role.name}`);
     const tasks = forSession(child.id);
-    const stopped = isRunning(child.id) || tasks.length > 0;
+    const stopped = isRunning(child.id) || hasWaves(child.id) || tasks.length > 0;
     for (const task of tasks) task.controller.abort();
     if (stopped) interrupt(child.id);
     return {ok:true,stopped,childId:child.id,shopRole:role.id,roleName:role.name};
@@ -275,7 +301,8 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
       const info = taskInfo(s);
       const role = resolveShopRole(s.shopRole);
       rows.push({id:s.id,childId:s.id,roleName:role.name,shop:s.shop,title:info.orderIds.map(id=>'#'+id).join('、') || s.title,
-        status:info.status==='waiting'?'needs-user':info.status,statusText:info.statusText,updatedAt:info.updatedAt});
+        status:info.status==='waiting'?'needs-user':info.status,statusText:info.statusText,updatedAt:info.updatedAt,
+        ...(s.taskMeta?.automationId && {source:'automation',automationId:s.taskMeta.automationId})});
     }
     for (let i = manager.history.length-1; i>=0; i--) {
       const {shopReceipt:r,ts} = manager.history[i];
