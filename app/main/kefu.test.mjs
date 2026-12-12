@@ -1340,3 +1340,123 @@ test('客服买家记忆：自动整合订单定制要求与国家、Etsy 喜好
   assert.match(panelsSrc, /kefu-settings/);
   assert.match(panelsSrc, /客服设置/);
 });
+
+test('AdsPower 未打开店铺时手动同步明确报错，收到买家新消息时子智能体自动更新', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'kefu-autosync-'));
+  const prevCache = process.env.ORDER_ASSISTANT_SHOPS_DIR;
+  process.env.ORDER_ASSISTANT_SHOPS_DIR = dir;
+  t.after(() => {
+    if (prevCache === undefined) delete process.env.ORDER_ASSISTANT_SHOPS_DIR;
+    else process.env.ORDER_ASSISTANT_SHOPS_DIR = prevCache;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const handlers = new Map();
+  const parent = { id: 'kefu-auto', shop: { envId: 'env-auto-1', shopName: 'DemoShop' }, shopRole: 'kefu', modelId: 'codex:gpt-5.4' };
+  const allSessions = [parent];
+  const emitted = [];
+  const notified = [];
+  let adsOpen = false;
+  let threadMessages = [
+    { id: 'm1', from: 'buyer', text: 'Hi, is this available?', at: 1733890000000 },
+  ];
+
+  const runtime = createKefuRuntime({
+    handle(name, fn) { handlers.set(name, fn); },
+    sessions: () => allSessions,
+    createChildSession(parentSession, opts) {
+      const child = {
+        id: `child-auto-${allSessions.length}`,
+        taskParentId: parentSession.id,
+        shop: parentSession.shop,
+        shopRole: 'kefu',
+        modelId: parentSession.modelId,
+        title: opts.title,
+        taskMeta: opts.taskMeta,
+        history: [],
+      };
+      allSessions.push(child);
+      return child;
+    },
+    saveSession() {},
+    emitSessionEvent(sessionId, payload) { emitted.push({ sessionId, payload }); },
+    notify(sessionId, data, unread) { notified.push({ sessionId, data, unread }); },
+  }, {
+    rehearsal: () => false,
+    styleFile: path.join(dir, 'styles.json'),
+    readShop: async () => {
+      if (!adsOpen) return { chats: [], screenshot: null, closed: true };
+      const latest = threadMessages[threadMessages.length - 1];
+      const filler = [1, 2, 3, 4, 5].map(i => ({
+        conversationId: String(80000 + i),
+        buyerName: `Other ${i}`,
+        preview: `Other message ${i}`,
+        unread: false,
+        updatedAt: latest.at + 10_000 + i,
+        messages: [],
+      }));
+      const targetRow = {
+        conversationId: '777001',
+        buyerName: 'Clara',
+        preview: latest.text,
+        unread: false, // 即使在 Etsy 里已读，也能靠内容/时间变化自动更新
+        updatedAt: latest.at,
+        messages: [],
+      };
+      return {
+        chats: filler,
+        allChats: [...filler, targetRow],
+        screenshot: null,
+      };
+    },
+    readThread: async () => {
+      if (!adsOpen) return { closed: true, reason: 'AdsPower 里没有打开这家店的浏览器窗口' };
+      return {
+        buyerName: 'Clara',
+        messages: threadMessages,
+      };
+    },
+    translate: async texts => new Map(texts.map(text => [translationKey(text), `译:${text}`])),
+    draftReply: async input => ({
+      draft: `Hi Clara, reply to: ${input.original}`,
+      draftZh: `你好 Clara，已回复。`,
+    }),
+  });
+
+  // 1) AdsPower 打开时先打开子智能体导入首条消息
+  adsOpen = true;
+  const opened = await handlers.get('openThread')({
+    session: parent,
+    payload: { conversationId: '777001', buyerName: 'Clara' },
+  });
+  assert.equal(opened.liveSynced, true);
+  assert.equal(opened.thread.messages.length, 1);
+  const child = allSessions.find(s => s.taskParentId === parent.id);
+
+  // 2) 关闭 AdsPower 后点击「同步最新消息」和「刷新订单与喜好」，必须报错而不是假装成功
+  adsOpen = false;
+  await assert.rejects(
+    () => handlers.get('syncThread')({ session: parent, callerSession: child, payload: { conversationId: '777001' } }),
+    /AdsPower/,
+  );
+  await assert.rejects(
+    () => handlers.get('refreshBuyerMemory')({ session: parent, payload: { conversationId: '777001', fetchLive: true, refreshFavorites: true } }),
+    /AdsPower/,
+  );
+
+  // 3) 重新打开 AdsPower 且买家发来第 2 条消息（即使排在第 6 位且未标未读），pollAll 自动同步并更新子智能体
+  adsOpen = true;
+  threadMessages = [
+    ...threadMessages,
+    { id: 'm2', from: 'buyer', text: 'Can you engrave my name?', at: 1733893600000 },
+  ];
+  emitted.length = 0;
+  notified.length = 0;
+  await runtime.pollAll();
+
+  assert.equal(child.history.filter(row => row.kefuMessage).length, 2);
+  assert.equal(child.taskMeta.messageCount, 2);
+  assert.equal(child.taskMeta.statusText, '有新消息');
+  assert.ok(emitted.some(e => e.sessionId === child.id && e.payload?.type === 'history-reload'));
+  assert.ok(notified.some(n => n.sessionId === child.id && n.data?.autoSynced === true && n.data?.newCount === 1));
+});

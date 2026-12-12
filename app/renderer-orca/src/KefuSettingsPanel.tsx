@@ -206,6 +206,7 @@ export function KefuSettingsPanel({ w }: { w: Workbench }) {
     autoHydratedRef.current.add(convId)
     void runAction('refreshBuyerMemory', {
       conversationId: convId,
+      auto: true,
       fetchLive: true,
       refreshFavorites: true,
       refreshPersona: true,

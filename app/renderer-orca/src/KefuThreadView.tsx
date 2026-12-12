@@ -8,6 +8,10 @@ import { KefuCard, type KefuReplyCard, type ReplyStyle } from './KefuCard'
 type ThreadStatePayload = {
   ok?: boolean
   rehearsal?: boolean
+  liveSynced?: boolean
+  newCount?: number
+  message?: string
+  warning?: string | null
   card?: KefuReplyCard | null
   thread?: {
     conversationId: string
@@ -100,6 +104,15 @@ export function KefuThreadView({
     void loadState()
     const unsub = w.api.onEvent(event => {
       if (event.type === 'shop-role-update' && (event.sessionId === w.selected || event.sessionId === w.active?.taskParentId)) {
+        const info = (event.data || event.detail) as { autoSynced?: boolean; newCount?: number } | undefined
+        if (event.sessionId === w.selected && info?.autoSynced) {
+          setError('')
+          setNote(
+            info.newCount && info.newCount > 0
+              ? `收到 ${info.newCount} 条新消息，已自动同步并保存本地`
+              : '检测到新动态，已自动同步最新消息',
+          )
+        }
         void loadState()
       }
     })
@@ -115,7 +128,8 @@ export function KefuThreadView({
       const res = await w.api.shopRoles.panel(w.selected, 'syncThread', { conversationId }) as ThreadStatePayload
       setCard(res?.card || null)
       if (res?.thread?.avatarDataUrl) setAvatarUrl(res.thread.avatarDataUrl)
-      setNote('已从 ADS 同步最新消息并保存本地')
+      if (res?.warning) setError(res.warning)
+      else setNote(res?.message || '已从 ADS 同步最新消息并保存本地')
     } catch (e) {
       setError(errorText(e))
     } finally {
@@ -156,7 +170,7 @@ export function KefuThreadView({
               ))}
             </div>
             <div className="text-[11px] text-muted">
-              共 {etsyRows.length} 条记录 · 已永久保存本地（含中文翻译）
+              共 {etsyRows.length} 条记录 · 已永久保存本地（含中文翻译）· 新消息自动更新
             </div>
           </div>
         </div>

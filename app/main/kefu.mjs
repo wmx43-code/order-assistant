@@ -18,7 +18,16 @@ import {
 
 const MESSAGES_HOME = 'https://www.etsy.com/messages';
 export const POLL_MS = 120_000;
+export const SUBAGENT_POLL_MS = 30_000;
 let active = null;
+
+function previewMatchesSaved(preview, savedText) {
+  const p = cleanTranslation(preview).replace(/^(?:you|me)\s*:\s*/i, '').replace(/(?:\s*(?:\.{2,}|…)+)+\s*$/u, '').trim().toLowerCase();
+  const s = cleanTranslation(savedText).toLowerCase();
+  if (!p || !s) return false;
+  if (p === s) return true;
+  return p.length >= 16 && (s.startsWith(p) || p.startsWith(s));
+}
 
 function isEnvUnavailable(error) {
   const text = String(error?.message || error || '');
@@ -635,20 +644,34 @@ export function createKefuRuntime({ handle, notify, sessions, createChildSession
     // 先把最新买家消息同步进已打开的买家子智能体和本地永久归档，再做 AI 建议回复，确保拟稿读到完整最新历史。
     const children = childThreadSessions(target.id);
     if (children.length) {
+      const inboxRows = Array.isArray(read?.allChats) && read.allChats.length ? read.allChats : state.chats;
       const freshByConv = new Map();
       for (const note of notes) freshByConv.set(note.chat.conversationId, note.chat);
       for (const child of children) {
         const convId = String(child.taskMeta?.conversationId || '');
         if (!convId) continue;
-        const chatRow = state.chats.find(c => c.conversationId === convId);
+        const chatRow = inboxRows.find(c => c.conversationId === convId) || state.chats.find(c => c.conversationId === convId);
         const archive = readKefuThreadArchive(target.shop.envId, convId);
         const lastSaved = archive?.messages?.[archive.messages.length - 1];
-        const previewChanged = Boolean(chatRow?.preview && lastSaved && cleanTranslation(chatRow.preview) !== cleanTranslation(lastSaved.text));
-        const timeAdvanced = Boolean(chatRow?.updatedAt && archive?.updatedAt && chatRow.updatedAt > archive.updatedAt);
+        const missingHistory = Boolean(!lastSaved && chatRow?.preview);
+        const previewChanged = Boolean(chatRow?.preview && lastSaved && !previewMatchesSaved(chatRow.preview, lastSaved.text));
+        const timeAdvanced = Boolean(
+          chatRow?.updatedAt
+          && (
+            (lastSaved?.at && chatRow.updatedAt > lastSaved.at + 1000)
+            || (!lastSaved?.at && archive?.updatedAt && chatRow.updatedAt > archive.updatedAt)
+          ),
+        );
+        const sellerRepliedExternally = Boolean(chatRow?.replied && lastSaved?.from === 'buyer');
         const hasNewNote = freshByConv.has(convId);
-        if (!hasNewNote && !previewChanged && !timeAdvanced && !chatRow?.unread) continue;
+        if (!hasNewNote && !missingHistory && !previewChanged && !timeAdvanced && !sellerRepliedExternally && !chatRow?.unread) continue;
         try {
-          await syncChildThreadSession(target, child, { fetchLive: true, chatHint: chatRow || null, forceSuggest: hasNewNote || Boolean(chatRow?.unread) });
+          await syncChildThreadSession(target, child, {
+            fetchLive: true,
+            chatHint: chatRow || null,
+            forceSuggest: hasNewNote || Boolean(chatRow?.unread) || previewChanged,
+            autoSynced: true,
+          });
         } catch { /* 单席自动同步失败不影响其他客服轮询 */ }
       }
     }
@@ -676,9 +699,9 @@ export function createKefuRuntime({ handle, notify, sessions, createChildSession
     state.warning = null;
     publish(target);
   }
-  function pollAll() {
+  function pollTargets(targets) {
     return enqueue(async () => {
-      for (const target of list()) {
+      for (const target of targets) {
         try { await pollSession(target); }
         catch (error) {
           if (isEnvUnavailable(error)) {
@@ -691,12 +714,29 @@ export function createKefuRuntime({ handle, notify, sessions, createChildSession
       }
     });
   }
+  function pollAll() {
+    return pollTargets(list());
+  }
+  function pollActiveSubAgents() {
+    const activeTargets = list().filter(target => childThreadSessions(target.id).length > 0);
+    if (!activeTargets.length) return Promise.resolve();
+    return pollTargets(activeTargets);
+  }
   function start() {
     const tick = () => { pollAll().catch(error => console.error('客服消息检查失败', error.message)); };
     const timer = setInterval(tick, deps.intervalMs || POLL_MS);
     timer.unref?.();
+    let subTimer = null;
+    if (!deps.intervalMs) {
+      const subTick = () => { pollActiveSubAgents().catch(error => console.error('客服子智能体自动更新失败', error.message)); };
+      subTimer = setInterval(subTick, SUBAGENT_POLL_MS);
+      subTimer.unref?.();
+    }
     tick();
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      if (subTimer) clearInterval(subTimer);
+    };
   }
   function snapshot(target) {
     return view(target, true);
@@ -853,6 +893,8 @@ export function createKefuRuntime({ handle, notify, sessions, createChildSession
   }
   async function syncChildThreadSession(parentTarget, childSession, {
     fetchLive = true,
+    requireLive = false,
+    autoSynced = false,
     chatHint = null,
     forceSuggest = false,
     forceRefreshFavorites = false,
@@ -868,6 +910,8 @@ export function createKefuRuntime({ handle, notify, sessions, createChildSession
     let incomingMessages = [];
     let liveOrders = [];
     let shopFavoriteItems = [];
+    let liveSynced = false;
+    let liveWarning = '';
     let buyerName = knownChat?.buyerName || archive?.buyerName || childSession.title || `买家 ${conversationId}`;
     let buyerUserId = archive?.buyerUserId || '';
     let buyerLogin = archive?.buyerLogin || '';
@@ -875,15 +919,32 @@ export function createKefuRuntime({ handle, notify, sessions, createChildSession
     let tags = knownChat?.tags?.length ? knownChat.tags : (archive?.tags || []);
 
     if ((fetchLive || !archive) && deps.readThread) {
-      const loaded = await deps.readThread({ shop: parentTarget.shop, conversationId, rehearsal: isRehearsal(), full: true });
-      if (loaded?.buyerName) buyerName = loaded.buyerName;
-      if (loaded?.buyerUserId) buyerUserId = loaded.buyerUserId;
-      if (loaded?.buyerLogin) buyerLogin = loaded.buyerLogin;
-      if (loaded?.profileUrl) profileUrl = loaded.profileUrl;
-      if (loaded?.avatarUrl) avatarUrl = loaded.avatarUrl;
-      if (Array.isArray(loaded?.orders) && loaded.orders.length) liveOrders = loaded.orders;
-      if (Array.isArray(loaded?.shopFavorites) && loaded.shopFavorites.length) shopFavoriteItems = loaded.shopFavorites;
-      if (Array.isArray(loaded?.messages) && loaded.messages.length) incomingMessages = loaded.messages;
+      let loaded = null;
+      try {
+        loaded = await deps.readThread({ shop: parentTarget.shop, conversationId, rehearsal: isRehearsal(), full: true });
+      } catch (error) {
+        if (isEnvUnavailable(error)) {
+          loaded = { closed: true, reason: 'AdsPower 未启动或该店铺窗口未打开' };
+        } else {
+          throw error;
+        }
+      }
+      if (!loaded || loaded.closed) {
+        liveWarning = loaded?.reason || 'AdsPower 里没有打开这家店的浏览器窗口，无法从 ADS 同步最新消息';
+        if (requireLive) throw Error(liveWarning);
+      } else {
+        liveSynced = true;
+        if (loaded.buyerName) buyerName = loaded.buyerName;
+        if (loaded.buyerUserId) buyerUserId = loaded.buyerUserId;
+        if (loaded.buyerLogin) buyerLogin = loaded.buyerLogin;
+        if (loaded.profileUrl) profileUrl = loaded.profileUrl;
+        if (loaded.avatarUrl) avatarUrl = loaded.avatarUrl;
+        if (Array.isArray(loaded.orders) && loaded.orders.length) liveOrders = loaded.orders;
+        if (Array.isArray(loaded.shopFavorites) && loaded.shopFavorites.length) shopFavoriteItems = loaded.shopFavorites;
+        if (Array.isArray(loaded.messages) && loaded.messages.length) incomingMessages = loaded.messages;
+      }
+    } else if (requireLive) {
+      throw Error('当前环境不支持从 AdsPower 同步该店铺消息');
     }
     if (!incomingMessages.length && knownChat?.messages?.length) {
       incomingMessages = knownChat.messages;
@@ -938,7 +999,7 @@ export function createKefuRuntime({ handle, notify, sessions, createChildSession
           buyerUserId,
           rehearsal: isRehearsal(),
         });
-        if (fav && typeof fav === 'object') {
+        if (fav && typeof fav === 'object' && !fav.closed) {
           const mergedItems = [...new Set([...(Array.isArray(fav.items) ? fav.items : []), ...shopFavoriteItems])].slice(0, 20);
           archive.memory.favorites = {
             status: mergedItems.length || fav.shops?.length || fav.categories?.length ? 'ready' : String(fav.status || 'unknown'),
@@ -1016,13 +1077,27 @@ export function createKefuRuntime({ handle, notify, sessions, createChildSession
     };
     saveSession?.(childSession);
     publish(parentTarget);
-    notify(childSession.id, { kind: 'kefu-thread', conversationId }, hasPending ? 1 : 0);
-    if (historyChanged || hasNewBuyer) {
+    notify(childSession.id, {
+      kind: 'kefu-thread',
+      conversationId,
+      autoSynced: Boolean(autoSynced && (merged.newMessages.length > 0 || historyChanged)),
+      newCount: merged.newMessages.length,
+    }, hasPending ? 1 : 0);
+    if (historyChanged || hasNewBuyer || merged.newMessages.length > 0) {
       emitSessionEvent?.(childSession.id, { type: 'history-reload' });
     }
     emitSessionEvent?.(null, { type: 'sessions-changed' });
+    const message = liveSynced
+      ? (merged.newMessages.length > 0
+        ? `已从 ADS 同步 ${merged.newMessages.length} 条新消息并保存本地`
+        : '已从 ADS 核对，当前已是最新消息')
+      : (liveWarning || '已加载本地保存记录');
     return {
       ok: true,
+      liveSynced,
+      newCount: merged.newMessages.length,
+      message,
+      warning: liveWarning || null,
       sessionId: childSession.id,
       thread: hydrateKefuThreadForUi(envId, archive),
       card: card ? { ...card, screenshot: shots.get(`${parentTarget.id}:${card.messageId}`) || null } : null,
@@ -1342,14 +1417,21 @@ export function createKefuRuntime({ handle, notify, sessions, createChildSession
     const child = findChildThreadSession(target.id, convId);
     if (!child) throw Error('找不到该买家的子智能体');
     const existing = target.shop?.envId ? readKefuThreadArchive(target.shop.envId, convId) : null;
-    const needLiveDetails = Boolean(payload?.fetchLive) || !existing?.buyerLogin || !existing?.buyerUserId || !existing?.memory?.orders?.length;
-    await syncChildThreadSession(target, child, {
+    const isAuto = payload?.auto === true;
+    const wantsLive = Boolean(payload?.fetchLive) || payload?.refreshFavorites !== false;
+    const needLiveDetails = wantsLive || !existing?.buyerLogin || !existing?.buyerUserId || !existing?.memory?.orders?.length;
+    const synced = await syncChildThreadSession(target, child, {
       fetchLive: needLiveDetails,
+      requireLive: Boolean(!isAuto && wantsLive),
       forceRefreshFavorites: payload?.refreshFavorites !== false,
       forceRefreshPersona: payload?.refreshPersona !== false,
       forceSuggest: false,
     });
-    return { ...settingsState(target), message: '已更新买家记忆' };
+    return {
+      ...settingsState(target),
+      liveSynced: synced.liveSynced,
+      message: isAuto ? '' : (synced.liveSynced ? '已从 ADS 更新买家记忆' : '已根据本地记录更新买家画像'),
+    };
   }
   function saveBuyerNote(target, payload = {}) {
     const envId = target.shop?.envId;
@@ -1374,7 +1456,7 @@ export function createKefuRuntime({ handle, notify, sessions, createChildSession
     const convId = String(payload?.conversationId || callerSession?.taskMeta?.conversationId || '');
     const child = (callerSession?.taskParentId ? callerSession : findChildThreadSession(session.id, convId));
     if (!child) return openThread(session, { ...payload, conversationId: convId, forceRefresh: true });
-    return syncChildThreadSession(session, child, { fetchLive: true, forceSuggest: true });
+    return syncChildThreadSession(session, child, { fetchLive: true, requireLive: true, forceSuggest: true });
   });
   handle('threadState', ({ session, callerSession, payload }) => threadState(session, callerSession, payload));
   handle('settingsState', ({ session }) => settingsState(session));
@@ -1434,14 +1516,15 @@ async function readSnapshot(io, tab, fresh, pause) {
 
 async function finishRead(io, tab, fresh, pause, options) {
   const snapshot = await readSnapshot(io, tab, fresh, pause);
-  const chats = recentChats(chatsFromSnapshot(snapshot), 5);
+  const allChats = chatsFromSnapshot(snapshot);
+  const chats = recentChats(allChats, 5);
   let warning = !chats.length && snapshot?.apiError ? snapshot.apiError : null;
   const needsShot = options?.needsShot;
-  if (typeof needsShot === 'function' && !needsShot(chats)) return { chats, screenshot: null, warning };
+  if (typeof needsShot === 'function' && !needsShot(chats)) return { chats, allChats, screenshot: null, warning };
   let screenshot = null;
   try { screenshot = await io.capture(tab); }
   catch { screenshot = null; }
-  return { chats, screenshot, warning };
+  return { chats, allChats, screenshot, warning };
 }
 
 async function currentTab(io, tab, conversationId) {
@@ -1599,15 +1682,39 @@ export function liveDeps(overrides = {}) {
       }
     },
     async readThread({ shop, conversationId, rehearsal }) {
-      if (rehearsal || rehearsalOn()) return null;
-      const env = await envFor(shop);
-      if (!env) return null;
-      return withIo(env, async io => {
-        const tabs = await io.tabs();
-        const open = tabs.find(tab => isEtsyMessagesUrl(tab.url));
-        if (open) {
+      if (rehearsal || rehearsalOn()) return { closed: true, reason: '当前为演练模式，未连接 AdsPower' };
+      let env = null;
+      try { env = await envFor(shop); }
+      catch (error) {
+        if (isEnvUnavailable(error)) return { closed: true, reason: 'AdsPower 未启动或连接失败，请先打开 AdsPower' };
+        throw error;
+      }
+      if (!env) return { closed: true, reason: 'AdsPower 里没有打开这家店的浏览器窗口，请先在 AdsPower 打开该店铺' };
+      try {
+        return await withIo(env, async io => {
+          const tabs = await io.tabs();
+          const open = tabs.find(tab => isEtsyMessagesUrl(tab.url));
+          if (open) {
+            try {
+              const parsed = JSON.parse(await io.evaluate(open, threadExpr(conversationId), true));
+              if (parsed?.messages?.length) {
+                return {
+                  buyerName: parsed.buyerName || '',
+                  buyerUserId: parsed.buyerUserId || '',
+                  buyerLogin: parsed.buyerLogin || '',
+                  profileUrl: parsed.profileUrl || '',
+                  avatarUrl: parsed.avatarUrl || '',
+                  orders: Array.isArray(parsed.orders) ? parsed.orders : [],
+                  shopFavorites: Array.isArray(parsed.shopFavorites) ? parsed.shopFavorites : [],
+                  messages: parsed.messages,
+                };
+              }
+            } catch { /* 列表页读不到时，才用自己的后台标签 */ }
+          }
+          const ready = await replyTab(io, conversationId);
+          if (!ready?.tab) return { closed: true, reason: '该店铺浏览器中未能打开 Etsy 消息页' };
           try {
-            const parsed = JSON.parse(await io.evaluate(open, threadExpr(conversationId), true));
+            const parsed = JSON.parse(await io.evaluate(ready.tab, threadExpr(conversationId), true));
             if (parsed?.messages?.length) {
               return {
                 buyerName: parsed.buyerName || '',
@@ -1620,55 +1727,51 @@ export function liveDeps(overrides = {}) {
                 messages: parsed.messages,
               };
             }
-          } catch { /* 列表页读不到时，才用自己的后台标签 */ }
-        }
-        const ready = await replyTab(io, conversationId);
-        if (!ready?.tab) return null;
-        try {
-          const parsed = JSON.parse(await io.evaluate(ready.tab, threadExpr(conversationId), true));
-          if (parsed?.messages?.length) {
-            return {
-              buyerName: parsed.buyerName || '',
-              buyerUserId: parsed.buyerUserId || '',
-              buyerLogin: parsed.buyerLogin || '',
-              profileUrl: parsed.profileUrl || '',
-              avatarUrl: parsed.avatarUrl || '',
-              orders: Array.isArray(parsed.orders) ? parsed.orders : [],
-              shopFavorites: Array.isArray(parsed.shopFavorites) ? parsed.shopFavorites : [],
-              messages: parsed.messages,
-            };
-          }
-        } catch { /* 接口失败退回 DOM 抓取 */ }
-        const snapshot = await readSnapshot(io, ready.tab, false, pause);
-        return chatsFromSnapshot(snapshot).find(chat => chat.conversationId === String(conversationId)) || { messages: normalizeMessages(conversationId, snapshot.messages, { limit: 500 }) };
-      });
+          } catch { /* 接口失败退回 DOM 抓取 */ }
+          const snapshot = await readSnapshot(io, ready.tab, false, pause);
+          return chatsFromSnapshot(snapshot).find(chat => chat.conversationId === String(conversationId)) || { messages: normalizeMessages(conversationId, snapshot.messages, { limit: 500 }) };
+        });
+      } catch (error) {
+        if (isEnvUnavailable(error)) return { closed: true, reason: 'AdsPower 该店铺窗口已关闭或连接中断' };
+        throw error;
+      }
     },
     async readFavorites({ shop, profileInput, buyerUserId = '', rehearsal }) {
       if (rehearsal || rehearsalOn() || (!profileInput && !buyerUserId)) return null;
-      const env = await envFor(shop);
-      if (!env) return null;
-      return withIo(env, async io => {
-        const tabs = await io.tabs();
-        const open = tabs.find(tab => isEtsyMessagesUrl(tab.url))
-          || tabs.find(tab => /^https?:\/\/[^/]*etsy\.com/i.test(String(tab.url || '')));
-        if (!open) return null;
-        try {
-          const parsed = JSON.parse(await io.evaluate(open, favoritesExpr(profileInput, buyerUserId), true));
-          if (!parsed || typeof parsed !== 'object') return null;
-          return {
-            status: String(parsed.status || 'unknown'),
-            profileUrl: String(parsed.profileUrl || ''),
-            totalCount: Number.isFinite(Number(parsed.totalCount)) ? Number(parsed.totalCount) : 0,
-            categories: Array.isArray(parsed.categories) ? parsed.categories.slice(0, 10) : [],
-            items: Array.isArray(parsed.items) ? parsed.items.slice(0, 20) : [],
-            shops: Array.isArray(parsed.shops) ? parsed.shops.slice(0, 10) : [],
-            summary: String(parsed.summary || ''),
-            fetchedAt: Date.now(),
-          };
-        } catch {
-          return null;
-        }
-      });
+      let env = null;
+      try { env = await envFor(shop); }
+      catch (error) {
+        if (isEnvUnavailable(error)) return { closed: true };
+        throw error;
+      }
+      if (!env) return { closed: true };
+      try {
+        return await withIo(env, async io => {
+          const tabs = await io.tabs();
+          const open = tabs.find(tab => isEtsyMessagesUrl(tab.url))
+            || tabs.find(tab => /^https?:\/\/[^/]*etsy\.com/i.test(String(tab.url || '')));
+          if (!open) return null;
+          try {
+            const parsed = JSON.parse(await io.evaluate(open, favoritesExpr(profileInput, buyerUserId), true));
+            if (!parsed || typeof parsed !== 'object') return null;
+            return {
+              status: String(parsed.status || 'unknown'),
+              profileUrl: String(parsed.profileUrl || ''),
+              totalCount: Number.isFinite(Number(parsed.totalCount)) ? Number(parsed.totalCount) : 0,
+              categories: Array.isArray(parsed.categories) ? parsed.categories.slice(0, 10) : [],
+              items: Array.isArray(parsed.items) ? parsed.items.slice(0, 20) : [],
+              shops: Array.isArray(parsed.shops) ? parsed.shops.slice(0, 10) : [],
+              summary: String(parsed.summary || ''),
+              fetchedAt: Date.now(),
+            };
+          } catch {
+            return null;
+          }
+        });
+      } catch (error) {
+        if (isEnvUnavailable(error)) return { closed: true };
+        throw error;
+      }
     },
     translate: cachedTranslate((texts, modelId) => invokeModel(texts, modelId), { file: overrides.translationFile || translationCachePath() }),
     styleFile: overrides.styleFile || path.join(defaultCacheDir(), 'kefu-reply-styles.json'),
