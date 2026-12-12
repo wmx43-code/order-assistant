@@ -141,15 +141,17 @@ async function renderItem(flow,history,workspace,signal,match,event,revision,rev
       const listing=await step({});
       local.history.push({role:'tool',toolResult:{data:listing.data}});
       const reference=await step({});
-      if(flow.stage==='chooseTemplate')await match(reference,step,flow,signal,worker);
+      if(['chooseTemplate','matchOptions'].includes(flow.stage))await match(reference,step,flow,signal,worker);
     }
     if(flow.stage!=='exampleApproval') {
+      const diag = flow.matchDiagnostic ? `（${flow.matchDiagnostic}）` : '';
       const err = project
-        ? missingShopCanvaMaterial(project,item,'与 Etsy 图册一致的可核实样例或字体、图案选项')
-        : Error(`在 Canva 里没找到 ${item.title||item.sku} 的可核实刻字样例`);
+        ? missingShopCanvaMaterial(project,item,`与 Etsy 图册一致的可核实样例或字体、图案选项${diag}`)
+        : Error(`在 Canva 里没找到 ${item.title||item.sku} 的可核实刻字样例${diag}`);
       err.missingStyle = true;
       err.sku = item.sku || item.title || `商品 ${item.listingId}`;
       err.designName = project?.allNames?.length ? project.allNames.join('》《') : (project?.source?.name || '');
+      err.diagnostic = flow.matchDiagnostic || '';
       throw err;
     }
     (flow.examples||=[])[flow.index]=flow.example;
@@ -208,9 +210,10 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
       if (error?.missingStyle) {
         const where = error.designName ? `Canva 设计《${error.designName}》里` : 'Canva 里';
         const what = error.sku || '该商品';
+        const detail = error.diagnostic ? `（详情：${error.diagnostic}）` : '';
         order.status='failed';
-        order.error=`缺少样式：${where}还没有 ${what} 的对应样例，请补上后重试`;
-        say(`#${order.orderId} ${what} 缺少样式：${where}还没有该商品的对应样例（或字体/图案表），请补上到 Canva 模板后再重试。\n\n`);
+        order.error=`缺少样式：${where}还没有 ${what} 的对应样例${detail}，请补上后重试`;
+        say(`#${order.orderId} ${what} 缺少样式：${where}还没有该商品的对应样例（或字体/图案表）${detail}，请补上到 Canva 模板后再重试。\n\n`);
         return;
       }
       order.status='failed';order.error=error.message;say(`#${order.orderId} 失败：${order.error}\n\n`);

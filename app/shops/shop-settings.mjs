@@ -167,6 +167,21 @@ function safeImageFilename(name) {
   return base;
 }
 
+function normalizeCanvaPages(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const examplePage = Number(raw.examplePage);
+  const fontPage = Number(raw.fontPage);
+  const designPage = Number(raw.designPage);
+  if (
+    Number.isSafeInteger(examplePage) && examplePage > 0 && examplePage <= 500 &&
+    Number.isSafeInteger(fontPage) && fontPage > 0 && fontPage <= 500 &&
+    Number.isSafeInteger(designPage) && designPage > 0 && designPage <= 500
+  ) {
+    return { examplePage, fontPage, designPage };
+  }
+  return null;
+}
+
 function normalizeExampleRecord(key, raw) {
   if (!raw || typeof raw !== 'object') return null;
   let listingId;
@@ -181,6 +196,7 @@ function normalizeExampleRecord(key, raw) {
     effectImage: safeImageFilename(raw.effectImage),
     engravingImage: safeImageFilename(raw.engravingImage),
     canvaProject: typeof raw.canvaProject === 'string' && raw.canvaProject.trim() ? raw.canvaProject.trim() : null,
+    canvaPages: normalizeCanvaPages(raw.canvaPages),
     note: typeof raw.note === 'string' ? raw.note.replace(/\r\n/g, '\n').trim().slice(0, 500) : '',
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : null,
   };
@@ -274,6 +290,7 @@ export function saveListingExample(envId, patch) {
     effectImage: null,
     engravingImage: null,
     canvaProject: null,
+    canvaPages: null,
     note: '',
     updatedAt: null,
   };
@@ -289,7 +306,20 @@ export function saveListingExample(envId, patch) {
     next.title = patch.title.trim().slice(0, 240);
   }
   if (Object.hasOwn(patch, 'canvaProject')) {
+    const prevProject = next.canvaProject;
     next.canvaProject = projectName(patch.canvaProject);
+    if (prevProject && next.canvaProject && prevProject !== next.canvaProject && !Object.hasOwn(patch, 'canvaPages')) {
+      next.canvaPages = null;
+    }
+  }
+  if (Object.hasOwn(patch, 'canvaPages')) {
+    if (patch.canvaPages === null || patch.canvaPages === undefined) {
+      next.canvaPages = null;
+    } else {
+      const normalizedPages = normalizeCanvaPages(patch.canvaPages);
+      if (!normalizedPages) throw Error('Canva 页码配置需要有效的正整数（样例页、字体表页、图案表页）');
+      next.canvaPages = normalizedPages;
+    }
   }
   if (Object.hasOwn(patch, 'note')) {
     if (typeof patch.note !== 'string') throw Error('排版说明必须是文本');
@@ -303,7 +333,7 @@ export function saveListingExample(envId, patch) {
     if (next.engravingImage) removeExampleImageFile(envId, next.engravingImage);
     next.engravingImage = null;
   }
-  const isEmpty = !next.effectImage && !next.engravingImage && !next.canvaProject && !next.note;
+  const isEmpty = !next.effectImage && !next.engravingImage && !next.canvaProject && !next.canvaPages && !next.note;
   if (isEmpty) {
     delete examples[key];
     writeListingExamplesManifest(envId, examples);
@@ -362,6 +392,7 @@ export async function saveListingExampleImage(envId, { listingId, sku = null, ki
     effectImage: null,
     engravingImage: null,
     canvaProject: null,
+    canvaPages: null,
     note: '',
     updatedAt: null,
   };

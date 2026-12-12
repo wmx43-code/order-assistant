@@ -194,6 +194,7 @@ export async function listShopListings(envId, { refresh = false, cfg = DEFAULT_D
       sku: record.sku,
       title: record.title,
       canvaProject: record.canvaProject,
+      canvaPages: record.canvaPages || null,
       note: record.note,
       hasEffect: Boolean(loaded?.effectDataUrl),
       hasEngraving: Boolean(loaded?.engravingDataUrl),
@@ -219,7 +220,7 @@ export async function listShopListings(envId, { refresh = false, cfg = DEFAULT_D
       if (a.sku && !b.sku) return 1;
       return String(a.sku || '').localeCompare(String(b.sku || ''));
     });
-    const configured = examples.some(e => e.hasEffect || e.hasEngraving || e.canvaProject || e.note);
+    const configured = examples.some(e => e.hasEffect || e.hasEngraving || e.canvaProject || e.canvaPages || e.note);
     return {
       listingId: entry.listingId,
       title: entry.title,

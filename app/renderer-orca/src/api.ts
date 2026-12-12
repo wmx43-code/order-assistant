@@ -341,12 +341,18 @@ export type ProductSheetStatus = {
   rows: number | null
 }
 export type ShopSettings = { canvaProject: string | null; canvaProjects?: string[]; engravingSemantics: string }
+export type ListingCanvaPages = {
+  examplePage: number
+  fontPage: number
+  designPage: number
+}
 export type ListingExampleItem = {
   key: string
   listingId: string
   sku: string | null
   title?: string
   canvaProject: string | null
+  canvaPages?: ListingCanvaPages | null
   note: string
   hasEffect: boolean
   hasEngraving: boolean
@@ -375,6 +381,7 @@ export type ListingExampleSavePayload = {
   sku?: string | null
   title?: string
   canvaProject?: string | null
+  canvaPages?: ListingCanvaPages | null
   note?: string
   clearEffect?: boolean
   clearEngraving?: boolean
@@ -390,6 +397,7 @@ export type ListingExampleSaveResult = {
     sku: string | null
     title?: string
     canvaProject: string | null
+    canvaPages?: ListingCanvaPages | null
     note: string
     effectImage: string | null
     engravingImage: string | null

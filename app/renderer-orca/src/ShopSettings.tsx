@@ -63,6 +63,9 @@ function ListingExampleEditor({
   const [activeSku, setActiveSku] = useState<string | null>(null)
   const current = findExampleForScope(item.examples, activeSku)
   const [project, setProject] = useState<string>(current?.canvaProject || '')
+  const [examplePage, setExamplePage] = useState<string>(current?.canvaPages?.examplePage ? String(current.canvaPages.examplePage) : '')
+  const [fontPage, setFontPage] = useState<string>(current?.canvaPages?.fontPage ? String(current.canvaPages.fontPage) : '')
+  const [designPage, setDesignPage] = useState<string>(current?.canvaPages?.designPage ? String(current.canvaPages.designPage) : '')
   const [note, setNote] = useState<string>(current?.note || '')
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState('')
@@ -70,13 +73,19 @@ function ListingExampleEditor({
 
   useEffect(() => {
     setProject(current?.canvaProject || '')
+    setExamplePage(current?.canvaPages?.examplePage ? String(current.canvaPages.examplePage) : '')
+    setFontPage(current?.canvaPages?.fontPage ? String(current.canvaPages.fontPage) : '')
+    setDesignPage(current?.canvaPages?.designPage ? String(current.canvaPages.designPage) : '')
     setNote(current?.note || '')
     setStatus('')
     setErr('')
-  }, [current?.key, current?.canvaProject, current?.note, activeSku])
+  }, [current?.key, current?.canvaProject, current?.canvaPages?.examplePage, current?.canvaPages?.fontPage, current?.canvaPages?.designPage, current?.note, activeSku])
 
   const metaChanged =
     project.trim() !== (current?.canvaProject || '') ||
+    examplePage.trim() !== (current?.canvaPages?.examplePage ? String(current.canvaPages.examplePage) : '') ||
+    fontPage.trim() !== (current?.canvaPages?.fontPage ? String(current.canvaPages.fontPage) : '') ||
+    designPage.trim() !== (current?.canvaPages?.designPage ? String(current.canvaPages.designPage) : '') ||
     note.trim() !== (current?.note || '')
 
   const projectChoices = useMemo(() => {
@@ -135,11 +144,27 @@ function ListingExampleEditor({
     setErr('')
     setStatus('')
     try {
+      const pEx = examplePage.trim()
+      const pFont = fontPage.trim()
+      const pDesign = designPage.trim()
+      let canvaPages: { examplePage: number; fontPage: number; designPage: number } | null | undefined = undefined
+      if (!pEx && !pFont && !pDesign) {
+        canvaPages = null
+      } else {
+        const exNum = Number(pEx), fontNum = Number(pFont), designNum = Number(pDesign)
+        if (![exNum, fontNum, designNum].every(n => Number.isSafeInteger(n) && n > 0)) {
+          setErr('若填写 Canva 固定页码，请完整填写样例页、字体表页、图案表页（正整数）')
+          setBusy(false)
+          return
+        }
+        canvaPages = { examplePage: exNum, fontPage: fontNum, designPage: designNum }
+      }
       await api.saveListingExample(envId, {
         listingId: item.listingId,
         sku: activeSku,
         title: item.title,
         canvaProject: project.trim() || null,
+        canvaPages,
         note: note.trim(),
       })
       await onUpdated()
@@ -269,6 +294,42 @@ function ListingExampleEditor({
             <option key={name} value={name}>{name}</option>
           ))}
         </select>
+      </div>
+
+      <div className="grid gap-1">
+        <span className="text-[11px] text-muted">Canva 固定页码（可选，首次出图成功后自动记住，之后秒定位）</span>
+        <div className="grid grid-cols-3 gap-1.5">
+          <input
+            type="number"
+            min={1}
+            max={500}
+            value={examplePage}
+            disabled={busy}
+            placeholder="样例页"
+            className="w-full rounded-md border border-line bg-sidebar px-2 py-1 text-xs"
+            onChange={e => setExamplePage(e.target.value)}
+          />
+          <input
+            type="number"
+            min={1}
+            max={500}
+            value={fontPage}
+            disabled={busy}
+            placeholder="字体表页"
+            className="w-full rounded-md border border-line bg-sidebar px-2 py-1 text-xs"
+            onChange={e => setFontPage(e.target.value)}
+          />
+          <input
+            type="number"
+            min={1}
+            max={500}
+            value={designPage}
+            disabled={busy}
+            placeholder="图案表页"
+            className="w-full rounded-md border border-line bg-sidebar px-2 py-1 text-xs"
+            onChange={e => setDesignPage(e.target.value)}
+          />
+        </div>
       </div>
 
       <div className="grid gap-1">
