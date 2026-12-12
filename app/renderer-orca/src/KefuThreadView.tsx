@@ -8,6 +8,7 @@ import { KefuCard, type KefuReplyCard, type ReplyStyle } from './KefuCard'
 type ThreadStatePayload = {
   ok?: boolean
   rehearsal?: boolean
+  adsConnected?: boolean
   liveSynced?: boolean
   newCount?: number
   message?: string
@@ -79,6 +80,7 @@ export function KefuThreadView({
 
   const [card, setCard] = useState<KefuReplyCard | null>(null)
   const [rehearsal, setRehearsal] = useState(false)
+  const [adsConnected, setAdsConnected] = useState(false)
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null)
   const [busy, setBusy] = useState('')
   const [note, setNote] = useState('')
@@ -91,6 +93,7 @@ export function KefuThreadView({
       if (res) {
         setCard(res.card || null)
         setRehearsal(Boolean(res.rehearsal))
+        setAdsConnected(res.adsConnected === true)
         if (res.thread?.avatarDataUrl) setAvatarUrl(res.thread.avatarDataUrl)
       }
     } catch { /* 静默保留上次状态 */ }
@@ -98,13 +101,15 @@ export function KefuThreadView({
 
   useEffect(() => {
     setCard(null)
+    setAdsConnected(false)
     setNote('')
     setError('')
     setAvatarUrl(null)
     void loadState()
     const unsub = w.api.onEvent(event => {
       if (event.type === 'shop-role-update' && (event.sessionId === w.selected || event.sessionId === w.active?.taskParentId)) {
-        const info = (event.data || event.detail) as { autoSynced?: boolean; newCount?: number } | undefined
+        const info = (event.data || event.detail) as { autoSynced?: boolean; newCount?: number; adsConnected?: boolean } | undefined
+        if (typeof info?.adsConnected === 'boolean') setAdsConnected(info.adsConnected)
         if (event.sessionId === w.selected && info?.autoSynced) {
           setError('')
           setNote(
@@ -119,6 +124,10 @@ export function KefuThreadView({
     return () => { unsub() }
   }, [loadState, w.api, w.selected, w.active?.taskParentId])
 
+  useEffect(() => {
+    void loadState()
+  }, [w.status.ads?.ok, loadState])
+
   async function syncNow() {
     if (!w.api.shopRoles || !w.selected || !conversationId || busy) return
     setBusy('sync')
@@ -127,11 +136,13 @@ export function KefuThreadView({
     try {
       const res = await w.api.shopRoles.panel(w.selected, 'syncThread', { conversationId }) as ThreadStatePayload
       setCard(res?.card || null)
+      if (typeof res?.adsConnected === 'boolean') setAdsConnected(res.adsConnected)
       if (res?.thread?.avatarDataUrl) setAvatarUrl(res.thread.avatarDataUrl)
       if (res?.warning) setError(res.warning)
       else setNote(res?.message || '已从 ADS 同步最新消息并保存本地')
     } catch (e) {
       setError(errorText(e))
+      void loadState()
     } finally {
       setBusy('')
     }
@@ -280,6 +291,7 @@ export function KefuThreadView({
             card={card}
             compact
             rehearsal={rehearsal}
+            adsConnected={adsConnected && w.status.ads?.ok !== false}
             busy={!!busy}
             drafting={busy === `redraft:${card.messageId}`}
             onAgree={text => void runCardAction('agree', { conversationId: card.conversationId, messageId: card.messageId, text, agreed: true }, card.messageId)}

@@ -35,7 +35,7 @@ function isEnvUnavailable(error) {
 }
 
 function blankState() {
-  return { seen: [], chats: [], cards: [], warning: null, checkedAt: 0 };
+  return { seen: [], chats: [], cards: [], warning: null, checkedAt: 0, adsConnected: null };
 }
 
 function blankTranslation() {
@@ -578,11 +578,30 @@ export function createKefuRuntime({ handle, notify, sessions, createChildSession
     if (!state.seen.includes(messageId)) state.seen.push(messageId);
     if (state.seen.length > 400) state.seen.splice(0, state.seen.length - 400);
   }
+  function isAdsConnected(target) {
+    const state = stateOf(target);
+    return typeof deps.isShopOpen === 'function' ? state.adsConnected === true : state.adsConnected !== false;
+  }
+  async function probeAds(target) {
+    const state = stateOf(target);
+    if (typeof deps.isShopOpen !== 'function') return state.adsConnected !== false;
+    let open = false;
+    try { open = Boolean(await deps.isShopOpen(target.shop)); }
+    catch { open = false; }
+    if (state.adsConnected !== open) {
+      state.adsConnected = open;
+      publish(target);
+      for (const child of childThreadSessions(target.id)) {
+        notify(child.id, { kind: 'kefu-thread', conversationId: child.taskMeta?.conversationId, adsConnected: open });
+      }
+    }
+    return open;
+  }
   function view(target, images) {
     const state = stateOf(target);
     const replyStyle = rememberedStyle(target.shop);
     return {
-      ok: true, rehearsal: isRehearsal(), warning: state.warning, checkedAt: state.checkedAt, replyStyle,
+      ok: true, rehearsal: isRehearsal(), adsConnected: isAdsConnected(target), warning: state.warning, checkedAt: state.checkedAt, replyStyle,
       chats: recentChats(state.chats, 5).map(chat => ({ ...chat, messages: chat.messages || [] })),
       cards: state.cards.map(card => ({
         ...card,
@@ -593,15 +612,23 @@ export function createKefuRuntime({ handle, notify, sessions, createChildSession
   }
   async function absorb(target, read) {
     const state = stateOf(target);
-    const before = JSON.stringify({ chats: state.chats, cards: state.cards, warning: state.warning });
+    const before = JSON.stringify({ chats: state.chats, cards: state.cards, warning: state.warning, adsConnected: state.adsConnected });
     state.checkedAt = Date.now();
     if (read?.closed) {
-      if (state.warning) {
-        state.warning = null;
-        publish(target);
+      const hadLive = state.adsConnected === true;
+      state.adsConnected = false;
+      const hadWarning = Boolean(state.warning);
+      if (state.warning) state.warning = null;
+      const notifyLiveDrop = Boolean(typeof deps.isShopOpen === 'function' && hadLive);
+      if (hadWarning || (notifyLiveDrop && state.cards.length > 0)) publish(target);
+      if (notifyLiveDrop) {
+        for (const child of childThreadSessions(target.id)) {
+          notify(child.id, { kind: 'kefu-thread', conversationId: child.taskMeta?.conversationId, adsConnected: false });
+        }
       }
       return;
     }
+    state.adsConnected = true;
     if (!(read?.chats || []).length && read?.warning) {
       state.warning = read.warning;
       if (before !== JSON.stringify({ chats: state.chats, cards: state.cards, warning: state.warning })) publish(target);
@@ -695,9 +722,17 @@ export function createKefuRuntime({ handle, notify, sessions, createChildSession
   }
   function quietClosed(target) {
     const state = stateOf(target);
-    if (!state.warning) return;
+    const hadLive = state.adsConnected === true;
+    const hadWarning = Boolean(state.warning);
+    state.adsConnected = false;
     state.warning = null;
-    publish(target);
+    const notifyLiveDrop = Boolean(typeof deps.isShopOpen === 'function' && hadLive);
+    if (hadWarning || (notifyLiveDrop && state.cards.length > 0)) publish(target);
+    if (notifyLiveDrop) {
+      for (const child of childThreadSessions(target.id)) {
+        notify(child.id, { kind: 'kefu-thread', conversationId: child.taskMeta?.conversationId, adsConnected: false });
+      }
+    }
   }
   function pollTargets(targets) {
     return enqueue(async () => {
@@ -930,9 +965,11 @@ export function createKefuRuntime({ handle, notify, sessions, createChildSession
         }
       }
       if (!loaded || loaded.closed) {
+        state.adsConnected = false;
         liveWarning = loaded?.reason || 'AdsPower 里没有打开这家店的浏览器窗口，无法从 ADS 同步最新消息';
         if (requireLive) throw Error(liveWarning);
       } else {
+        state.adsConnected = true;
         liveSynced = true;
         if (loaded.buyerName) buyerName = loaded.buyerName;
         if (loaded.buyerUserId) buyerUserId = loaded.buyerUserId;
@@ -1095,6 +1132,7 @@ export function createKefuRuntime({ handle, notify, sessions, createChildSession
     return {
       ok: true,
       liveSynced,
+      adsConnected: isAdsConnected(parentTarget),
       newCount: merged.newMessages.length,
       message,
       warning: liveWarning || null,
@@ -1146,6 +1184,7 @@ export function createKefuRuntime({ handle, notify, sessions, createChildSession
     return {
       ok: true,
       rehearsal: isRehearsal(),
+      adsConnected: isAdsConnected(parentTarget),
       thread: hydrateKefuThreadForUi(envId, archive),
       card: card ? { ...card, replyStyle: normalizeReplyStyle(card.replyStyle || replyStyle), screenshot: shots.get(`${parentTarget.id}:${card.messageId}`) || null } : null,
     };
@@ -1203,10 +1242,26 @@ export function createKefuRuntime({ handle, notify, sessions, createChildSession
       if (plan.reason === 'consent') throw Error('需要你在卡片上点同意后才会发送');
       throw Error(plan.reason === 'empty' ? '回复不能为空' : '这席聊天不能回复');
     }
+    if (typeof deps.isShopOpen === 'function') {
+      const open = await probeAds(target);
+      if (!open) throw Error('未连接到 AdsPower 或未在 AdsPower 中打开这家店，无法发送回复');
+    } else if (state.adsConnected === false) {
+      throw Error('未连接到 AdsPower 或未在 AdsPower 中打开这家店，无法发送回复');
+    }
     if (deps.readThread) {
       let fresh = null;
       try { fresh = await deps.readThread({ shop: target.shop, conversationId, rehearsal: false }); }
-      catch { fresh = { missing: true }; }
+      catch (error) {
+        if (isEnvUnavailable(error)) {
+          quietClosed(target);
+          throw Error('未连接到 AdsPower 或未在 AdsPower 中打开这家店，无法发送回复');
+        }
+        fresh = { missing: true };
+      }
+      if (fresh?.closed) {
+        quietClosed(target);
+        throw Error(fresh.reason || '未连接到 AdsPower 或未在 AdsPower 中打开这家店，无法发送回复');
+      }
       const gate = replyBlocked(fresh, { messageId: card.messageId, original: card.original });
       if (gate.block) {
         card.status = 'stale';
@@ -1449,7 +1504,10 @@ export function createKefuRuntime({ handle, notify, sessions, createChildSession
     return { ...settingsState(target), message: '已保存买家备注' };
   }
 
-  handle('snapshot', ({ session }) => view(session, true));
+  handle('snapshot', ({ session }) => {
+    if (typeof deps.isShopOpen === 'function') return probeAds(session).then(() => view(session, true));
+    return view(session, true);
+  });
   handle('thread', ({ session, payload }) => thread(session, payload));
   handle('openThread', ({ session, payload }) => openThread(session, payload));
   handle('syncThread', ({ session, callerSession, payload }) => {
@@ -1458,7 +1516,10 @@ export function createKefuRuntime({ handle, notify, sessions, createChildSession
     if (!child) return openThread(session, { ...payload, conversationId: convId, forceRefresh: true });
     return syncChildThreadSession(session, child, { fetchLive: true, requireLive: true, forceSuggest: true });
   });
-  handle('threadState', ({ session, callerSession, payload }) => threadState(session, callerSession, payload));
+  handle('threadState', ({ session, callerSession, payload }) => {
+    if (typeof deps.isShopOpen === 'function') return probeAds(session).then(() => threadState(session, callerSession, payload));
+    return threadState(session, callerSession, payload);
+  });
   handle('settingsState', ({ session }) => settingsState(session));
   handle('saveSettings', ({ session, payload }) => saveSettings(session, payload));
   handle('refreshBuyerMemory', ({ session, payload }) => refreshBuyerMemory(session, payload));
@@ -1666,6 +1727,10 @@ export function liveDeps(overrides = {}) {
     return { tab, blocked: false };
   }
   return {
+    async isShopOpen(shop) {
+      try { return Boolean(await envFor(shop)); }
+      catch { return false; }
+    },
     async readShop(shop, options) {
       let env = null;
       try { env = await envFor(shop); }

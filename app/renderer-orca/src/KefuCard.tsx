@@ -39,6 +39,7 @@ export const REPLY_STYLES = [
 export type ReplyStyle = typeof REPLY_STYLES[number]['id']
 export type KefuSnapshot = {
   rehearsal?: boolean
+  adsConnected?: boolean
   warning?: string | null
   chats: KefuChat[]
   cards: KefuReplyCard[]
@@ -56,10 +57,11 @@ function cardLabel(status: string) {
 }
 
 export function KefuCard({
-  card, rehearsal, busy, drafting, compact = false, onAgree, onRedraft, onDismiss,
+  card, rehearsal, adsConnected = true, busy, drafting, compact = false, onAgree, onRedraft, onDismiss,
 }: {
   card: KefuReplyCard
   rehearsal?: boolean
+  adsConnected?: boolean
   busy: boolean
   drafting: boolean
   compact?: boolean
@@ -105,11 +107,22 @@ export function KefuCard({
     </label>
     <small style={{ whiteSpace: 'pre-line' }}>{edited ? '原稿的中文意思' : '拟回复的中文意思'}{'\n'}{card.draftZh || '暂无'}</small>
     {rehearsal && <p className="order-warning">当前是演练，点同意也不会向 Etsy 发送。</p>}
+    {!adsConnected && card.status === 'pending' && <p className="order-warning">当前未连接到 AdsPower（或未打开本店窗口），暂不可发送回复。</p>}
     {card.status === 'unconfirmed' && <p className="order-warning">回读没有看到这句回复。请到 Etsy 核对，不要重复发送。</p>}
     {card.status === 'stale' && <p className="order-warning">这席聊天有变化，没有发送。请重新确认后再回复。</p>}
     {card.status === 'sent' && <p role="status">已发送，并在聊天记录里回读到这句回复。</p>}
     <footer className="order-approval">
-      {card.status === 'pending' && <button type="button" className="primary" disabled={busy || !text.trim()} onClick={() => onAgree(text)}>同意并发送</button>}
+      {card.status === 'pending' && (
+        <button
+          type="button"
+          className="primary"
+          disabled={busy || !text.trim() || !adsConnected}
+          title={!adsConnected ? '请先在 AdsPower 打开本店窗口后再发送' : undefined}
+          onClick={() => onAgree(text)}
+        >
+          同意并发送
+        </button>
+      )}
       {card.status === 'pending' && <button type="button" className="secondary" disabled={busy} onClick={() => onRedraft()}>重新拟稿</button>}
       <button type="button" className="secondary" disabled={busy} onClick={onDismiss}>{card.status === 'pending' ? '忽略' : '关闭提示'}</button>
     </footer>

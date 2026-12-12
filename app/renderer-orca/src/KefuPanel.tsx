@@ -63,7 +63,7 @@ export function KefuPanel({ w }: { w: Workbench }) {
     setError('')
     setNote('')
     const cached = kefuSessionId ? readCached(kefuSessionId) : null
-    if (cached) setSnap(cached)
+    if (cached) setSnap({ ...cached, adsConnected: false })
     void load('refresh').then(data => {
       if (!live || !data?.chats || !kefuSessionId) return
       setError('')
@@ -80,7 +80,7 @@ export function KefuPanel({ w }: { w: Workbench }) {
         }).catch(() => {})
     })
     return () => { live = false; unsub() }
-  }, [load, w.api, kefuSessionId])
+  }, [load, w.api, kefuSessionId, w.status.ads?.ok])
   async function run(action: string, payload: unknown, busyId: string) {
     setBusy(busyId)
     setError('')
@@ -135,7 +135,7 @@ export function KefuPanel({ w }: { w: Workbench }) {
     {snap.warning && <p className="order-warning">{snap.warning}</p>}
     {error && error !== snap.warning && <p className="error" role="alert">{error}</p>}
     {note && <p role="status"><small>{note}</small></p>}
-    {rightPanelCards.map(card => <KefuCard key={card.messageId} card={card} rehearsal={snap.rehearsal} busy={!!busy} drafting={busy === `redraft:${card.messageId}`}
+    {rightPanelCards.map(card => <KefuCard key={card.messageId} card={card} rehearsal={snap.rehearsal} adsConnected={(snap.adsConnected === true) && w.status.ads?.ok !== false} busy={!!busy} drafting={busy === `redraft:${card.messageId}`}
       onAgree={text => void run('agree', { conversationId: card.conversationId, messageId: card.messageId, text, agreed: true }, card.messageId)}
       onRedraft={style => void run('redraft', { conversationId: card.conversationId, messageId: card.messageId, style }, `redraft:${card.messageId}`)}
       onDismiss={() => void run('dismiss', { conversationId: card.conversationId, messageId: card.messageId }, card.messageId)} />)}

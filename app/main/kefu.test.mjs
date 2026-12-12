@@ -1357,6 +1357,7 @@ test('AdsPower 未打开店铺时手动同步明确报错，收到买家新消�
   const emitted = [];
   const notified = [];
   let adsOpen = false;
+  let delivered = 0;
   let threadMessages = [
     { id: 'm1', from: 'buyer', text: 'Hi, is this available?', at: 1733890000000 },
   ];
@@ -1384,6 +1385,11 @@ test('AdsPower 未打开店铺时手动同步明确报错，收到买家新消�
   }, {
     rehearsal: () => false,
     styleFile: path.join(dir, 'styles.json'),
+    isShopOpen: async () => adsOpen,
+    deliver: async () => {
+      delivered += 1;
+      return { submitted: true, thread: { messages: [] } };
+    },
     readShop: async () => {
       if (!adsOpen) return { chats: [], screenshot: null, closed: true };
       const latest = threadMessages[threadMessages.length - 1];
@@ -1433,8 +1439,21 @@ test('AdsPower 未打开店铺时手动同步明确报错，收到买家新消�
   assert.equal(opened.thread.messages.length, 1);
   const child = allSessions.find(s => s.taskParentId === parent.id);
 
-  // 2) 关闭 AdsPower 后点击「同步最新消息」和「刷新订单与喜好」，必须报错而不是假装成功
+  // 2) 关闭 AdsPower 后点击「同步最新消息」「刷新订单与喜好」以及「同意并发送」，必须报错且状态标记为未连接
   adsOpen = false;
+  const offlineSnap = await handlers.get('snapshot')({ session: parent });
+  assert.equal(offlineSnap.adsConnected, false);
+  const offlineState = await handlers.get('threadState')({ session: parent, callerSession: child, payload: { conversationId: '777001' } });
+  assert.equal(offlineState.adsConnected, false);
+  assert.ok(offlineState.card);
+  await assert.rejects(
+    () => handlers.get('agree')({ session: parent, payload: { conversationId: '777001', messageId: offlineState.card.messageId, text: 'Hi Clara', agreed: true } }),
+    /AdsPower/,
+  );
+  assert.equal(delivered, 0);
+  // 卡片草稿保留为 pending，不会被破坏成 stale
+  const afterRejected = await handlers.get('threadState')({ session: parent, callerSession: child, payload: { conversationId: '777001' } });
+  assert.equal(afterRejected.card?.status, 'pending');
   await assert.rejects(
     () => handlers.get('syncThread')({ session: parent, callerSession: child, payload: { conversationId: '777001' } }),
     /AdsPower/,
@@ -1454,6 +1473,8 @@ test('AdsPower 未打开店铺时手动同步明确报错，收到买家新消�
   notified.length = 0;
   await runtime.pollAll();
 
+  const onlineState = await handlers.get('threadState')({ session: parent, callerSession: child, payload: { conversationId: '777001' } });
+  assert.equal(onlineState.adsConnected, true);
   assert.equal(child.history.filter(row => row.kefuMessage).length, 2);
   assert.equal(child.taskMeta.messageCount, 2);
   assert.equal(child.taskMeta.statusText, '有新消息');
