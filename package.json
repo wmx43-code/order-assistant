@@ -1,7 +1,7 @@
 {
   "name": "order-workbench",
   "productName": "Order Workbench",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "type": "module",
   "main": "./out/main/index.mjs",
