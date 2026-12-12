@@ -30,6 +30,8 @@ import {
   recordSnapshot,
   safeShopKey,
 } from '../../lib/etsy-trends.mjs';
+import { readDxmWeeklySales } from '../../lib/dxm-shop.mjs';
+import { salesDate, salesWindow } from '../../lib/dxm-sales.mjs';
 import {
   canonicalCanvaEditUrl,
   createMockupIo,
@@ -287,6 +289,7 @@ let runtimeConfig = {
   matchesDir: null,
   skuMapPath: null,
   cdpPort: undefined,
+  salesReader: undefined,
   productSheetPath: undefined,
   fetcher: undefined,
   ads: undefined,
@@ -319,6 +322,7 @@ export function resetMeishuConfig() {
     matchesDir: null,
     skuMapPath: null,
     cdpPort: undefined,
+    salesReader: undefined,
     productSheetPath: undefined,
     fetcher: undefined,
     ads: undefined,
@@ -880,7 +884,7 @@ export async function captureShopTrendSnapshot({ shop, query, date, maxItems = D
   } else {
     snapshot = await fetchPublicEtsySnapshot(query, {
       envId: resolveShopEnvId(shop),
-      date,
+      date: date || salesDate(nowDate().getTime()),
       maxItems,
       signal,
       fetcher: runtimeConfig.fetcher,
@@ -890,6 +894,7 @@ export async function captureShopTrendSnapshot({ shop, query, date, maxItems = D
     });
   }
 
+  if (!snapshot.items.length) throw Error('没有读到有效商品，已保留原趋势。请核对关键词或 Etsy 页面后重新生成。');
   const saved = recordSnapshot(dataDir, key, snapshot, { now: nowDate });
   const analysis = await analyzeShopTrends({ shop, query: saved.snapshot.query });
   return {
@@ -912,15 +917,88 @@ function actionAdviceFor(trend, ownProducts) {
   return `谨慎投入：该方向竞品已显乏力，${label} 避免照搬同质款式，建议切新场景或改版`;
 }
 
-export async function analyzeShopTrends({ shop, query, days = 14, trendFilter = 'all', includeExcluded = true } = {}) {
+function salesCachePath(shop) {
+  return path.join(resolveMeishuDataDir(), safeShopKey(shopIdentityKey(shop)), 'weekly-sales.json');
+}
+
+function shopMerchant(shop) {
+  return String(shop?.name || shop?.shopName || '').trim().toLowerCase();
+}
+
+function cachedWeeklySales(shop) {
+  try {
+    const saved = JSON.parse(fs.readFileSync(salesCachePath(shop), 'utf8'));
+    if (saved.merchant !== shopMerchant(shop) || !saved.merchant || saved.sales?.days?.length !== 7 ||
+        !Array.isArray(saved.sales.products) || !Array.isArray(saved.sales.listings)) return null;
+    return { ...saved.sales, stale: saved.sales.days.at(-1).date !== salesDate(nowDate().getTime()) };
+  } catch { return null; }
+}
+
+async function syncWeeklySales(shop) {
+  const merchant = shopMerchant(shop);
+  if (!merchant) throw Error('缺少当前店铺名，无法核对店小秘店铺');
+  const sales = await (runtimeConfig.salesReader || readDxmWeeklySales)({
+    dxm: { cdpPort: runtimeConfig.cdpPort ?? 9222, startUrl: 'https://www.dianxiaomi.com/web/order/paid' },
+    envId: resolveShopEnvId(shop),
+  }, merchant, nowDate());
+  writeJsonAtomic(salesCachePath(shop), { merchant, sales });
+}
+
+function weeklyAdvice(sales, recommendations) {
+  if (!sales || sales.stale) return [];
+  if (!sales.units) return ['这 7 天没有可统计的成交。先检查在售状态和库存，再选择一款有潜力的商品测试主图。'];
+  const actions = [];
+  const top = sales.products[0];
+  const share = p => Math.round(p.units * 100 / sales.units);
+  actions.push(`${top.key} 售出 ${top.units} 件，占本店销量 ${share(top)}%（${top.orders} 单）。优先核对这款的库存和交期，保留现有畅销款的主图。`);
+  const week = recommendations.filter(r => r.latestDate >= sales.days[0].date && r.latestDate <= sales.days[6].date);
+  // 以本店实际销售 SKU 或商品标题的核心词关联，同一个监控关键词不能当作同款的证据。
+  for (const [index, product] of sales.products.entries()) {
+    const words = new Set(productTokens(product.title).filter(w => !/^(?:\d+|handle|handles|steel|stainless|tool|tools|with|and|bulk)$/.test(w)));
+    const matches = week.filter(r => {
+      if (r.ownProducts.some(p => p.primaryCode === product.key)) return true;
+      const tokens = new Set(productTokens(/^Listing #?\d+$/i.test(r.title) ? r.query || '' : r.title));
+      return [...words].filter(w => tokens.has(w)).length >= 2;
+    });
+    if (!matches.length) {
+      if (week.length && index < 2) {
+        actions.push(`${product.key} 售出 ${product.units} 件，尚无对应竞品。单独采集这个品类，确认需求后再设计新品。`);
+      }
+      if (actions.length === 3) break;
+      continue;
+    }
+    const potential = matches.filter(r => r.trend === 'potential').length;
+    const fading = matches.filter(r => r.trend === 'fading').length;
+    const multi = matches.filter(r => r.daysObserved > 1).length;
+    const fact = `${product.key} 近 7 天 ${product.units} 件，相关竞品 ${matches.length} 款，其中潜力 ${potential} 款、乏力 ${fading} 款。`;
+    if (!multi) actions.push(fact + '目前只有单日观测，明天重新生成同主题趋势，复核排名和加购后再扩款。');
+    else if (potential > fading) actions.push(fact + '用这个品类做一版不同使用场景的新品草稿，先测试一款，下周对比成交件数。');
+    else if (fading > potential) actions.push(fact + '暂缓扩款，先调整低销量链接的首图，下一周复查件数。');
+    else actions.push(fact + '先测试一张突出定制细节的副图，一周后按同一 SKU 比较销量。');
+    if (actions.length === 3) break;
+  }
+  if (actions.length === 1) actions.push(`本周还没有能与已售商品对应的竞品数据。用 ${top.key} 的品类词重新生成趋势，再评估是否扩款。`);
+  return actions;
+}
+
+export async function analyzeShopTrends({ shop, query, days = 7, trendFilter = 'all', includeExcluded = true, ownCatalog } = {}) {
   const dataDir = resolveMeishuDataDir();
   const key = shopIdentityKey(shop);
   const [catalog, listed] = await Promise.all([
-    loadOwnCatalog({ shop }),
+    ownCatalog || loadOwnCatalog({ shop }),
     Promise.resolve(listSnapshots(dataDir, key, { query, days })),
   ]);
 
-  const raw = analyzeTrends(listed.snapshots);
+  const sales = cachedWeeklySales(shop);
+  const own = new Set(sales?.listings.map(p => p.key));
+  const period = salesWindow(nowDate());
+  const snapshots = listed.snapshots.filter(s => days !== 7 ||
+    (s.date >= salesDate(period.start) && s.date <= salesDate(period.end)));
+  const merchant = shopMerchant(shop);
+  for (const s of snapshots) for (const item of s.items) {
+    if (merchant && item.shopName?.trim().toLowerCase() === merchant) own.add(item.listingId);
+  }
+  const raw = analyzeTrends(snapshots.map(s => ({ ...s, items: s.items.filter(i => !own.has(i.listingId)) })));
   const warnings = [...catalog.warnings, ...(listed.warning ? [listed.warning] : []), ...raw.warnings];
 
   const recommendations = [];
@@ -977,6 +1055,7 @@ export async function analyzeShopTrends({ shop, query, days = 14, trendFilter = 
 
   // 所有已监控的主题列表（供面板下拉筛选）
   const allSnapshots = listSnapshots(dataDir, key).snapshots;
+  const latestQuery = allSnapshots.findLast(s => s.query && s.query !== 'manual-observation')?.query || '';
   const queryMap = new Map();
   for (const s of allSnapshots) {
     const q = s.query;
@@ -998,6 +1077,9 @@ export async function analyzeShopTrends({ shop, query, days = 14, trendFilter = 
       shopMatchedCount: catalog.shopMatchedCount,
     },
     summary,
+    sales,
+    nextSteps: weeklyAdvice(sales, recommendations),
+    latestQuery,
     queries,
     recommendations: filteredRecommendations,
     ...(includeExcluded ? { excludedUnowned } : {}),
@@ -2692,11 +2774,9 @@ export async function regenerateDesignPlanMockupSlots(options = {}) {
   return outcome.result;
 }
 
-export async function buildMeishuOverview({ shop, query, days = 14, trendFilter = 'all' } = {}) {
-  const [catalog, trends] = await Promise.all([
-    loadOwnCatalog({ shop }),
-    analyzeShopTrends({ shop, query, days, trendFilter, includeExcluded: true }),
-  ]);
+export async function buildMeishuOverview({ shop, query, days = 7, trendFilter = 'all' } = {}) {
+  const catalog = await loadOwnCatalog({ shop });
+  const trends = await analyzeShopTrends({ shop, query, days, trendFilter, includeExcluded: true, ownCatalog: catalog });
   const designs = listDesignPlans({ shop });
   const themes = loadDesignThemes();
   return {
@@ -2882,16 +2962,18 @@ export const tools = [
       type: 'object',
       properties: {
         query: { type: 'string', description: '可选：指定监控关键词筛选' },
-        days: { type: 'number', description: '分析最近多少天，默认 14' },
+        days: { type: 'number', description: '分析最近多少天，默认 7' },
+        refreshSales: { type: 'boolean', description: '从本店店小秘只读同步过去 7 天销量及热销排行，并结合竞品趋势生成建议' },
         trendFilter: { type: 'string', enum: ['all', 'potential', 'stable', 'fading'], description: '按趋势筛选' },
         includeExcluded: { type: 'boolean', description: '是否附带未匹配自家货物而被排除的列表，默认 true' },
       },
     },
     async run({ sessionId, shop, args }) {
+      if (args?.refreshSales === true) await syncWeeklySales(shop);
       const result = await analyzeShopTrends({
         shop,
         query: args?.query,
-        days: args?.days ?? 14,
+        days: args?.days ?? 7,
         trendFilter: args?.trendFilter ?? 'all',
         includeExcluded: args?.includeExcluded !== false,
       });
@@ -3297,9 +3379,14 @@ export function registerIpc({ handle, notify, sessions }) {
     return buildMeishuOverview({
       shop,
       query: payload?.query,
-      days: payload?.days ?? 14,
+      days: payload?.days ?? 7,
       trendFilter: payload?.trendFilter ?? 'all',
     });
+  });
+
+  handle('syncSales', async ({ shop, payload }) => {
+    await syncWeeklySales(shop);
+    return buildMeishuOverview({ shop, query: payload?.query, trendFilter: payload?.trendFilter });
   });
 
   handle('capture', async ({ session, shop, payload }) => {
@@ -3315,7 +3402,7 @@ export function registerIpc({ handle, notify, sessions }) {
       const overview = await buildMeishuOverview({
         shop,
         query: payload?.keepAllQueries ? undefined : captured.snapshot.query,
-        days: payload?.days ?? 14,
+        days: payload?.days ?? 7,
         trendFilter: payload?.trendFilter ?? 'all',
       });
       return { ok: true, captcha: false, snapshot: captured.snapshot, overview };
@@ -3332,7 +3419,7 @@ export function registerIpc({ handle, notify, sessions }) {
     return analyzeShopTrends({
       shop,
       query: payload?.query,
-      days: payload?.days ?? 14,
+      days: payload?.days ?? 7,
       trendFilter: payload?.trendFilter ?? 'all',
       includeExcluded: true,
     });

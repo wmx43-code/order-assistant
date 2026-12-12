@@ -165,7 +165,25 @@ export type ExcludedTrendItem = {
   excludeReason: string
 }
 
+export type SalesProduct = { key: string; title: string; units: number; orders: number }
+export type WeeklySales = {
+  asOf: string
+  stale: boolean
+  days: { date: string; units: number; orders: number }[]
+  units: number
+  orders: number
+  revenue: number | null
+  currency: string
+  products: SalesProduct[]
+  listings: SalesProduct[]
+  missingListingUnits: number
+  excluded: number
+}
+
 export type TrendAnalysis = {
+  sales?: WeeklySales | null
+  nextSteps?: string[]
+  latestQuery?: string
   catalog: {
     source: string
     sheetPath: string | null

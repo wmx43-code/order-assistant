@@ -26,7 +26,8 @@ before(async () => {
         export function discoverEnvs() { throw Error('意外连接 ADS'); }
         export const listEnvs = discoverEnvs;`;
     } else if (spec.endsWith('/dxm-shop.mjs')) {
-      source = `export async function readDxmShop(cfg, name) {
+      source = `export async function readDxmWeeklySales() { throw Error('订单处理不应读取美术销量'); }
+        export async function readDxmShop(cfg, name) {
         return {shop:{etsyName:name}, packages:globalThis.testShopPackages[name], sidebarCounts:[], rangeCounts:[], warnings:[]};
       }
       export async function readDxmOrderDetail(cfg, name, orderId) {

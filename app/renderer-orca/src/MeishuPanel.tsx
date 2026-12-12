@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  ChartColumn,
   LoaderCircle,
   PackageCheck,
   Palette,
@@ -14,6 +15,7 @@ import type { Workbench } from './useWorkbench'
 import { errorText, label } from './api'
 import { ImageDialog, type ImagePreview } from './Cards'
 import { IconButton } from './Shell'
+import { ShopSales } from './ShopSales'
 import {
   DesignCard,
   TrendCard,
@@ -32,7 +34,7 @@ import {
   type TrendRecommendation,
 } from './MeishuCard'
 
-type Section = 'trends' | 'designs'
+type Section = 'trends' | 'sales' | 'designs'
 type TrendFilter = 'all' | TrendKind
 type DesignFilter = 'all' | DesignStatus
 
@@ -134,6 +136,8 @@ export function MeishuPanel({ w }: { w: Workbench }) {
   const [overview, setOverview] = useState<MeishuOverview | null>(null)
   const [loading, setLoading] = useState(false)
   const [capturing, setCapturing] = useState(false)
+  const [syncing, setSyncing] = useState(false)
+  const [captureNotice, setCaptureNotice] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [captchaNotice, setCaptchaNotice] = useState('')
@@ -318,18 +322,33 @@ export function MeishuPanel({ w }: { w: Workbench }) {
     return () => unsub()
   }, [loadOverview, mergeJobSnapshot, w.api, w.selected])
 
-  async function handleCapture(e: React.FormEvent) {
-    e.preventDefault()
-    const q = captureQuery.trim()
+  const lastTopic = queryFilter || overview?.trends.latestQuery || ''
+  async function syncSales() {
+    if (syncing || capturing) return
+    setSyncing(true)
+    setError('')
+    setCaptureNotice('')
+    try {
+      const data = await callPanel<MeishuOverview>('syncSales', { query: queryFilter || undefined, trendFilter })
+      if (mountedRef.current) applyOverview(data)
+    } catch (err) {
+      setError('同步店小秘失败，' + errorText(err) + (overview?.trends.sales ? '。当前仍展示上次同步结果。' : ''))
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  async function handleCapture(q: string) {
     if (!q || capturing) return
     setCapturing(true)
+    setCaptureNotice('')
     setError('')
     setCaptchaNotice('')
     try {
       const res = await callPanel<CaptureResult>('capture', {
         query: q,
-        keepAllQueries: !queryFilter,
-        trendFilter,
+        keepAllQueries: true,
+        trendFilter: 'all',
       })
       if (res.captcha) {
         setCaptchaNotice(res.message || '请在该店铺的 AdsPower 浏览器里完成验证后再试。')
@@ -339,8 +358,12 @@ export function MeishuPanel({ w }: { w: Workbench }) {
         setError(res.message || '采集失败')
         return
       }
+      if (!mountedRef.current) return
+      setQueryFilter('')
+      setTrendFilter('all')
       if (res.overview) applyOverview(res.overview)
       else await loadOverview()
+      setCaptureNotice(`已更新「${res.overview?.trends.latestQuery || q}」的趋势，同一天只保留最新结果。`)
       setCaptureQuery('')
     } catch (err) {
       setError(errorText(err))
@@ -806,7 +829,7 @@ export function MeishuPanel({ w }: { w: Workbench }) {
           店铺设计
           <IconButton
             label="刷新趋势与设计"
-            disabled={loading || capturing}
+            disabled={loading || capturing || syncing}
             onClick={() => void loadOverview()}
           >
             {loading ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
@@ -825,9 +848,9 @@ export function MeishuPanel({ w }: { w: Workbench }) {
         </div>
       </div>
 
-      {/* 子页签：竞品趋势 / 新品设计 */}
+      {/* 子页签 */}
       <div
-        className="flex gap-1 border-b border-[var(--line)]"
+        className="design-sections flex flex-wrap gap-1 border-b border-[var(--line)]"
         role="tablist"
         aria-label="美术功能分区"
       >
@@ -845,6 +868,17 @@ export function MeishuPanel({ w }: { w: Workbench }) {
           <TrendingUp className="!w-3.5 !h-3.5" />
           竞品趋势
           {summary ? <span className="count">{summary.matchedOwnCount}</span> : null}
+        </button>
+        <button
+          type="button" role="tab" aria-selected={section === 'sales'}
+          onClick={() => setSection('sales')}
+          className={`flex items-center gap-1.5 border-b-2 px-2.5 py-1.5 text-[12px] ${
+            section === 'sales' ? 'border-[var(--accent)] font-semibold text-[var(--foreground)]'
+              : 'border-transparent text-[var(--muted)]'
+          }`}
+        >
+          <ChartColumn className="!w-3.5 !h-3.5" />
+          本店销量
         </button>
         <button
           type="button"
@@ -885,22 +919,30 @@ export function MeishuPanel({ w }: { w: Workbench }) {
         </div>
       )}
 
-      {catalog?.warnings?.map((warn, i) => (
+      {captureNotice && section !== 'designs' && <small role="status">{captureNotice}</small>}
+      {section !== 'sales' && catalog?.warnings?.map((warn, i) => (
         <p key={i} className="order-warning text-[11.5px]">
           {warn}
         </p>
       ))}
 
+      {section === 'sales' && (
+        <ShopSales trends={trends} syncing={syncing} busy={loading || capturing || syncing}
+          onSync={syncSales} topic={lastTopic} capturing={capturing}
+          onRegenerate={() => lastTopic ? void handleCapture(lastTopic) : setSection('trends')}
+          onSearch={(title) => { setCaptureQuery(title); setSection('trends') }} />
+      )}
+
       {section === 'trends' && (
         <div className="flex flex-col gap-2.5">
           {/* 采集 Etsy 公开页快照 */}
-          <form onSubmit={handleCapture} className="flex flex-col gap-1.5">
+          <form onSubmit={(e) => { e.preventDefault(); void handleCapture(captureQuery.trim() || lastTopic) }} className="flex flex-col gap-1.5">
             <div className="search">
               <Search />
               <input
                 value={captureQuery}
                 onChange={(e) => setCaptureQuery(e.target.value)}
-                placeholder="输入 Etsy 关键词或公开店铺/商品链接"
+                placeholder={lastTopic ? '上次主题 · ' + lastTopic : '输入 Etsy 关键词或公开店铺/商品链接'}
                 aria-label="输入 Etsy 关键词或公开链接"
                 disabled={capturing}
               />
@@ -909,7 +951,7 @@ export function MeishuPanel({ w }: { w: Workbench }) {
               <button
                 type="submit"
                 className="primary !px-2.5 !py-1 !text-[11.5px]"
-                disabled={capturing || !captureQuery.trim()}
+                disabled={capturing || syncing || (!captureQuery.trim() && !lastTopic)}
               >
                 {capturing ? (
                   <>
@@ -919,12 +961,12 @@ export function MeishuPanel({ w }: { w: Workbench }) {
                 ) : (
                   <>
                     <TrendingUp className="!w-3.5 !h-3.5" />
-                    采集当日快照
+                    {captureQuery.trim() || !lastTopic ? '生成产品趋势' : '重新生成趋势'}
                   </>
                 )}
               </button>
               <small className="min-w-0 flex-1 !text-[10px]">
-                通过本店 ADS 采集 · 限频 · 遇验证码即停
+                近 7 天 · Etsy 公开数据 · 遇验证暂停
               </small>
             </div>
           </form>
@@ -966,6 +1008,7 @@ export function MeishuPanel({ w }: { w: Workbench }) {
               {trends && trends.queries.length > 1 && (
                 <select
                   aria-label="按监控关键词筛选"
+                  disabled={capturing || syncing}
                   value={queryFilter}
                   onChange={(e) => setQueryFilter(e.target.value)}
                   className="rounded-md border border-[var(--line)] bg-[var(--background)] px-2 py-1 text-[11.5px]"

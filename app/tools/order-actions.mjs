@@ -12,6 +12,7 @@ import { ArtworkListingError, artworkItems, artworkSampleFields, listingOptions,
 import { isCurrentShopArtwork } from '../../lib/canva-layout.mjs';
 import { listingNumbers, literalInscription } from '../../lib/listing-artwork.mjs';
 import { keepArtworkDetail, takeArtworkDetail } from './artwork-detail.mjs';
+import { cleanupDownloadedCanva } from '../../lib/canva-editor.mjs';
 import { discoverShopExample, listingChartExample, rememberCanvaExample, canvaPageIndex, canvaProjects, reviewedGallery, reviewedExample, reviewedProductExample, reviewedListingPages, previewCanvaExample, resolveCanvaOptions, createCanvaProof, exportCanvaProofJpegs, galleryAssetSet, readShopCanvaExample } from '../../lib/canva-editor.mjs';
 import { galleryAssetSet as shopGalleryAssetSet, isCanvaLoadError, missingShopCanvaMaterial, readShopCanvaProject, shopCanvaExample, shopCanvaPreviewHints, shopCanvaSource } from '../../lib/shop-canva-project.mjs';
 import { pageKey } from '../../lib/page-url.mjs';
@@ -1108,6 +1109,8 @@ export async function exportFiles(session,root,signal,flow=session.orderAction,i
     if(keepBackup)throw Error(`保存中断，原文件的备份保留在 ${staging}`,{cause:error});
     throw error;
   } finally {active.delete(lock);if(staging&&!keepBackup)await rm(staging,{recursive:true,force:true});}
+  const remaining = flow.items.slice(index+1).some((_,i)=>!flow.localCompleteIndices?.includes(index+i+1));
+  if(downloaded && !downloadProof && !remaining)await cleanupDownloadedCanva(flow.orderId,proof.designPath);
   return files.map(f=>path.join(relative,f.name));
 }
 function showExample(flow,msg,item,example,dataUrl) {

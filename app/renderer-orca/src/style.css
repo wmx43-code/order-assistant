@@ -690,6 +690,20 @@ kbd {
   align-items: center;
   gap: 4px;
 }
+.managed-fold {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 26px;
+  border-radius: 5px;
+  color: var(--muted);
+}
+.managed-fold svg { width: 14px; height: 14px; }
+.managed-fold:hover { background: var(--soft); }
+.managed-group > .managed-task-line > .managed-task-row:first-child { margin-left: 26px; }
+.managed-summary { margin-left: 8px; font-size: 11px; color: var(--muted); }
+.managed-children { margin: 0 0 5px 11px; border-left: 1px solid var(--line); padding-left: 26px; }
+.managed-children .managed-task-row { padding-block: 5px; }
 .managed-task-stop {
   flex: none;
   color: var(--muted);

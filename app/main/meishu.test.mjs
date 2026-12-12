@@ -312,6 +312,38 @@ test('新品设计方案保存校验自家货物、生成工作区 Markdown，�
   assert.equal(fs.existsSync(filePath), false);
 });
 
+test('近七天销量只取当前店铺，剔除自家商品，重复采集不增加观测天数，失败保留上次数据', async t => {
+  const { shop, storeDir } = setupEnv(t);
+  const store = openStore(storeDir);
+  const session = store.createSession({ shop, shopRole: 'meishu' });
+  const api = rolePanelMethods(store, () => {});
+  const query = 'cutting board';
+  const title = 'Personalized Walnut Cutting Board';
+  await captureShopTrendSnapshot({ shop, query, date: '2026-12-02', observedItems: [{ listingId:'10', title }] });
+  for (const id of ['100','101']) await captureShopTrendSnapshot({ shop, query, date:'2026-12-09',
+    observedItems: [{listingId:id, title}, {listingId:'102', title, shopName:'DEMOKITCHEN'}, {listingId:'103', title}] });
+  configureMeishu({ salesReader: async (cfg, name) => {
+    assert.equal(name, shop.name.toLowerCase());
+    assert.equal(cfg.envId, shop.envId);
+    return {asOf:'2026-12-09T10:00:00Z', days:Array.from({length:7},(_,i)=>({date:'2026-12-0'+(i+3)})),
+      units:5, orders:3, products:[{key:'CT-J-12-A',title,units:5,orders:3}],listings:[{key:'103',units:5,orders:3}]};
+  }});
+  const {trends} = await api.rolePanel(session.id,'syncSales',{shop:{envId:'wrong'}});
+  assert.deepEqual(trends.recommendations.map(i=>i.listingId),['101']);
+  assert.equal(trends.summary.daysCovered,1);
+  assert.equal(trends.latestQuery,query);
+  assert.equal(trends.sales.units,5);
+  assert.match(trends.nextSteps.join(''), /单日观测/);
+  assert.equal((await analyzeShopTrends({shop:{...shop,name:'AnotherShop'}})).sales,null);
+  configureMeishu({ salesReader:async()=>{throw Error('未读全');} });
+  await assert.rejects(api.rolePanel(session.id,'syncSales',{}),/未读全/);
+  assert.equal((await api.rolePanel(session.id,'overview',{})).trends.sales.units,5);
+  configureMeishu({now:()=>new Date('2026-12-10T10:00:00Z')});
+  const old = await analyzeShopTrends({shop});
+  assert.equal(old.sales.stale,true);
+  assert.deepEqual(old.nextSteps,[]);
+});
+
 test('工具调用与面板 IPC 贯通：含验证码停止与未读清零', async t => {
   const { shop, storeDir } = setupEnv(t);
   const store = openStore(storeDir);

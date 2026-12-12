@@ -50,6 +50,7 @@ before(async () => {
           }
           return [];
         }
+        export async function readDxmWeeklySales() { throw Error('订单处理不应读取美术销量'); }
         export async function readDxmShop(cfg, name) {
           return {shop:{etsyName:name}, packages:read(name,'12345'), sidebarCounts:[], rangeCounts:[], warnings:[]};
         }

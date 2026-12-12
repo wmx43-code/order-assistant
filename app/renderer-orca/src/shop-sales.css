@@ -1,0 +1,57 @@
+.design-sections { container-type: inline-size; }
+@container (max-width: 330px) {
+  .design-sections > button { padding-inline: 5px; gap: 4px; }
+  .design-sections .count { display: none; }
+}
+.shop-sales {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.shop-sales header, .sales-line, .shop-sales h3 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.shop-sales header, .sales-line { justify-content: space-between; }
+.shop-sales h3 { font-size: 14px; font-weight: 600; }
+.shop-sales svg { width: 15px; height: 15px; }
+.shop-sales small, .sales-product { font-size: 11px; color: var(--muted); }
+.sales-empty, .sales-chart, .sales-actions {
+  background: var(--sidebar);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+}
+.sales-empty { display: grid; justify-items: center; gap: 10px; padding: 28px 18px; text-align: center; }
+.sales-empty svg { width: 28px; height: 28px; color: var(--accent); }
+.sales-empty p, .sales-actions p { color: var(--muted); }
+.sales-chart { padding: 10px; }
+.sales-stats { display: grid; grid-template-columns: 1fr 1fr 1.45fr; gap: 3px; }
+.sales-stats > * { text-align: start; padding: 6px 7px; font-size: 11px; color: var(--muted); border-radius: 8px; }
+.sales-stats strong { display: block; color: var(--foreground); font-size: 18px; font-weight: 600; }
+.sales-stats button[aria-pressed=true] { background: var(--tint); }
+.sales-stats button[aria-pressed=true] strong, .sales-line b, .sales-more, .sales-actions svg { color: var(--accent); }
+.sales-days { display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); margin-top: 12px; position: relative; }
+.sales-days::before { content: ''; position: absolute; inset: auto 0 22px; border-bottom: 1px solid var(--line); }
+.sales-days > div { display: flex; flex-direction: column; align-items: center; justify-content: end; gap: 4px; }
+.sales-days i { border-radius: 4px 4px 0 0; background: var(--accent); opacity: .55; width: min(54%, 32px); }
+.sales-days i[data-peak=true] { opacity: 1; }
+.sales-days small { line-height: 18px; font-size: 10px; }
+.sales-switch { display: flex; padding: 2px; background: var(--soft); border-radius: 8px; }
+.sales-switch button { padding: 3px 9px; border-radius: 6px; color: var(--muted); font-size: 11px; }
+.sales-switch button[aria-pressed=true] { background: var(--background); color: var(--foreground); box-shadow: 0 1px 3px #0002; }
+.sales-ranking { display: grid; gap: 13px; }
+.sales-ranking li { display: grid; grid-template-columns: 15px minmax(0,1fr) 25px; gap: 6px; align-items: start; }
+.sales-ranking li > button { padding: 5px; border-radius: 6px; color: var(--muted); align-self: center; }
+.sales-ranking button:hover, .sales-stats button:hover { background: var(--soft); color: var(--foreground); }
+.sales-product { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin: 1px 0 5px; }
+.sales-track, .sales-track i { height: 5px; background: var(--soft); border-radius: 5px; }
+.sales-track i { display: block; background: var(--accent); opacity: .76; }
+.sales-actions { display: grid; gap: 10px; justify-items: start; }
+.sales-actions ol { display: grid; gap: 8px; list-style: decimal; padding-left: 17px; line-height: 1.65; }
+.sales-actions li::marker { color: var(--accent); font-weight: 600; }
