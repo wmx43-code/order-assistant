@@ -742,6 +742,23 @@ test('出图前检查本地文件夹：材料齐全直接进入申请前核对�
   assert.match(firstTurnText, /#80001 物流：US 渠道/);
 });
 
+test('前两件已有完整预览时从第三件重试，图册、刻字、订单或设计变化时重新核对',async()=>{
+  const {resumableProofCount}=await import(batchHref);
+  const items=['one','two','three'].map(text=>({text,listingId:'12345',sku:'demo',font:5,design:3,pieces:1,galleryHash:'gallery'}));
+  const order={orderId:'90020',shopName:'demo',items,signature:'signature'};
+  const previous={...order,index:2,stage:'exampleApproval',examples:[{},{}],proofs:items.slice(0,2).map(({text})=>({
+    text,designName:order.orderId,designPath:'/design/demo/edit',parts:1,previewHash:'effect',engravingHash:'print',
+    sampleLayout:{verified:true,version:shopArtworkLayoutVersion},
+  }))};
+  assert.equal(resumableProofCount(previous,order),2);
+  for(const change of [
+    copy=>copy.items[0].text='different',copy=>copy.items[1].galleryHash='updated',copy=>copy.signature='changed',
+    copy=>copy.proofs[0].designPath='/design/other/edit',copy=>copy.proofs[1].sampleLayout.verified=false,
+  ]){
+    const copy=structuredClone(previous);change(copy);assert.equal(resumableProofCount(copy,order),0);
+  }
+});
+
 test('混合批次支持直接重试失败单，且不阻塞已就绪订单直接申请运单号', async t => {
   t.after(() => { delete globalThis.batchPrepare; delete globalThis.batchListings; delete globalThis.batchStep; delete globalThis.batchPreflight; delete globalThis.batchShipCalls; delete globalThis.batchShipResult; });
   globalThis.batchShipCalls = [];

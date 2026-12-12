@@ -9,13 +9,16 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { ArtworkListingError, artworkItems } from '../../lib/order-artwork.mjs';
 import { shopArtworkLayoutVersion } from '../../lib/canva-layout.mjs';
-import { numberedEngravingRule, readShopSettings, writeShopSettings } from '../shops/shop-settings.mjs';
+import { configureShopCacheDir } from '../shops/cache.mjs';
+import { numberedEngravingRule, readShopSettings, saveListingExample, writeShopSettings } from '../shops/shop-settings.mjs';
 
 const actionsHref = new URL('./order-actions.mjs', import.meta.url).href;
 const preShipText = '#99 申请前核对：一致';
-let hooks, actions;
+let hooks, actions, shopDir;
 
 before(async () => {
+  shopDir = await mkdtemp(join(tmpdir(),'order-artwork-test-'));
+  configureShopCacheDir(shopDir);
   hooks = registerHooks({ resolve(spec, ctx, next) {
     const original = next(spec, ctx);
     let overrides;
@@ -52,7 +55,19 @@ before(async () => {
   actions = await import(actionsHref);
 });
 
-after(() => { hooks?.deregister(); delete globalThis.shipFixture; });
+after(async () => {
+  hooks?.deregister();
+  delete globalThis.shipFixture;
+  configureShopCacheDir(undefined);
+  if (shopDir) await rm(shopDir,{recursive:true,force:true});
+});
+
+test('用户换图案后清除旧素材标识，保留字体核对记录',()=>{
+  const example={canvaFont:5,font:'Script',canvaDesign:2,design:'Star',designAsset:'old-id'};
+  const flow={index:0,items:[{text:'Example'}],examples:[example]};
+  actions.applyOrderRevision(flow,0,{canvaDesign:3});
+  assert.deepEqual(example,{canvaFont:5,font:'Script',canvaDesign:3});
+});
 
 test('单独调整效果图图案与刻字稿文字时，各页保留自己的样例和数字参数',()=>{
   const flow={index:0,items:[{text:'Example'},{text:'Other'}]};
@@ -287,6 +302,21 @@ test('工艺核对先于刻字自审，一单按 ADS、产品表或本轮明确�
     }
     assert.deepEqual([flow.files,fixture.ships],[[],[]]);
   }
+});
+
+test('标准刻字和固定页无需模型即可核对原文并加载商品图册',async()=>{
+  freshFlow();
+  const envId='env_engraving_demo';
+  writeShopSettings(envId,{canvaProject:'Demo',engravingSemantics:numberedEngravingRule+'\nF数字=字体，D数字=图案'});
+  saveListingExample(envId,{listingId:'1234567890',canvaProject:'Demo',canvaPages:{examplePage:1,fontPage:3,designPage:5}});
+  const flow=actions.startOrderAction({envId,orderId:'4274563743',action:'ship'});
+  const signal=new AbortController().signal;
+  let reviews=0;
+  await actions.prepareShipment(flow,signal,false,{reviewInscription:async()=>{reviews++;return {items:[]};}});
+  assert.equal(reviews,0);
+  assert.equal(flow.stage,'source');
+  assert.equal(flow.items[0].text,'Hello');
+  assert.equal(globalThis.shipFixture.listingCalls.length,1);
 });
 
 test('已启用编号语义的刻字先自审，待确认项直到用户回复才读取图册', async t => {

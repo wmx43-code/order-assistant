@@ -1,3 +1,4 @@
+import { keepArtworkDetail, takeArtworkDetail } from '../tools/artwork-detail.mjs';
 import { definitions, getOrderDetail, getOrderStates, identifyOrderShop, orderToolPackage, toolContext } from '../tools/orders-tools.mjs';
 import { compareOrders } from '../../lib/dxm.mjs';
 import { orderStates } from '../tools/order-states.mjs';
@@ -12,7 +13,7 @@ export function assertShopBinding(shop, envId, name) {
   }
 }
 
-export async function checkActionOrders(shop, orders, signal, {identify = identifyOrderShop, readStates = getOrderStates} = {}) {
+export async function checkActionOrders(shop, orders, signal, {identify = identifyOrderShop, readStates = getOrderStates, artwork = false, readDetail = getOrderDetail} = {}) {
   signal.throwIfAborted();
   const envId = shop?.envId ?? orders[0]?.envId;
   if (!envId || !orders.length || orders.some(order => order.envId !== envId)) throw Error('当前订单流程包含其他店铺或无法核实的订单，请核对绑定店铺');
@@ -21,6 +22,16 @@ export async function checkActionOrders(shop, orders, signal, {identify = identi
   assertShopBinding(bound, identity.envId ?? '', identity.shopName ?? '');
   for (const order of orders) assertShopBinding(bound, order.envId, order.shopName);
   signal.throwIfAborted();
+  if (artwork && shop && orders.length === 1 && /^\d{5,30}$/.test(orders[0].orderId)) {
+    const [order] = orders;
+    const detail = takeArtworkDetail(order) ?? await readDetail({envId,orderId:order.orderId});
+    signal.throwIfAborted();
+    assertShopBinding(bound,detail.envId ?? '',detail.shop?.etsyName ?? '');
+    if (detail.orderId !== order.orderId || !Array.isArray(detail.packages) || !detail.packages.length ||
+        detail.packages.some(pkg => String(pkg.orderId) !== order.orderId)) throw Error('当前订单流程包含其他店铺或无法核实的订单');
+    keepArtworkDetail(order, detail);
+    return {source:'dxm-detail', fetchedAt:detail.fetchedAt, snapshotFetchedAt:identity.fetchedAt};
+  }
   const panel = await readStates({envId});
   signal.throwIfAborted();
   assertShopBinding(bound, panel.envId ?? '', panel.shop?.etsyName ?? '');

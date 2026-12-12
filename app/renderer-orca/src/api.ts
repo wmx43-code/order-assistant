@@ -353,6 +353,7 @@ export type ListingExampleItem = {
   title?: string
   canvaProject: string | null
   canvaPages?: ListingCanvaPages | null
+  canvaNumbers?: string
   note: string
   hasEffect: boolean
   hasEngraving: boolean
@@ -382,6 +383,7 @@ export type ListingExampleSavePayload = {
   title?: string
   canvaProject?: string | null
   canvaPages?: ListingCanvaPages | null
+  canvaNumbers?: string
   note?: string
   clearEffect?: boolean
   clearEngraving?: boolean
@@ -398,6 +400,7 @@ export type ListingExampleSaveResult = {
     title?: string
     canvaProject: string | null
     canvaPages?: ListingCanvaPages | null
+    canvaNumbers?: string
     note: string
     effectImage: string | null
     engravingImage: string | null

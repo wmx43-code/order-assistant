@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import sharp from 'sharp';
+import { parseChartNumbers } from '../../lib/listing-artwork.mjs';
 import { defaultCacheDir } from './cache.mjs';
 
 function envHash(envId) {
@@ -197,6 +198,7 @@ function normalizeExampleRecord(key, raw) {
     engravingImage: safeImageFilename(raw.engravingImage),
     canvaProject: typeof raw.canvaProject === 'string' && raw.canvaProject.trim() ? raw.canvaProject.trim() : null,
     canvaPages: normalizeCanvaPages(raw.canvaPages),
+    canvaNumbers: typeof raw.canvaNumbers === 'string' ? raw.canvaNumbers : '',
     note: typeof raw.note === 'string' ? raw.note.replace(/\r\n/g, '\n').trim().slice(0, 500) : '',
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : null,
   };
@@ -308,7 +310,7 @@ export function saveListingExample(envId, patch) {
   if (Object.hasOwn(patch, 'canvaProject')) {
     const prevProject = next.canvaProject;
     next.canvaProject = projectName(patch.canvaProject);
-    if (prevProject && next.canvaProject && prevProject !== next.canvaProject && !Object.hasOwn(patch, 'canvaPages')) {
+    if (prevProject !== next.canvaProject && !Object.hasOwn(patch, 'canvaPages')) {
       next.canvaPages = null;
     }
   }
@@ -320,6 +322,14 @@ export function saveListingExample(envId, patch) {
       if (!normalizedPages) throw Error('Canva 页码配置需要有效的正整数（样例页、字体表页、图案表页）');
       next.canvaPages = normalizedPages;
     }
+  }
+  if (next.canvaProject !== current.canvaProject || JSON.stringify(next.canvaPages) !== JSON.stringify(current.canvaPages)) {
+    next.canvaNumbers = '';
+  }
+  if (Object.hasOwn(patch, 'canvaNumbers')) {
+    parseChartNumbers(patch.canvaNumbers);
+    next.canvaNumbers = patch.canvaNumbers.trim();
+    if (next.canvaNumbers && (!next.canvaPages || !next.canvaProject)) throw Error('固定编号前请先选择 Canva 项目并填写三页页码');
   }
   if (Object.hasOwn(patch, 'note')) {
     if (typeof patch.note !== 'string') throw Error('排版说明必须是文本');

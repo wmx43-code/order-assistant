@@ -235,7 +235,8 @@ async function inspect([id,name],bin) {
   return cli;
 }
 let cached, pending;
-export function detectClis(refresh=false) {
+export function detectClis(refresh=false,{cachedOnly=false}={}) {
+  if (cachedOnly) return Promise.resolve(cached?.clis ?? []);
   if (pending) return pending;
   if (!refresh && cached && Date.now()-cached.at<300000) return Promise.resolve(cached.clis);
   pending=(async()=>{

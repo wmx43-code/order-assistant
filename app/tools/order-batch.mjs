@@ -22,6 +22,23 @@ const pendingListingRetries=batch=>batch.orders.filter(order=>order.status==='li
 ));
 const shipmentPrepStatus=order=>order.localComplete?'saved':['artwork-process','inscription'].includes(order.stage)?order.stage:'listed';
 
+// Reuse an uninterrupted prefix of verified previews only after the fresh
+// order, gallery and engraving details match. Export still checks live pages.
+export function resumableProofCount(previous,order) {
+  const count=previous.index;
+  if(previous.stage!=='exampleApproval'||!Number.isInteger(count)||count<1||count>=order.items?.length||
+     !previous.signature||previous.signature!==order.signature||previous.orderId!==order.orderId||
+     previous.shopName!==order.shopName||order.localCompleteIndices?.length)return 0;
+  for(let i=0;i<count;i++){
+    const before=previous.items?.[i],item=order.items[i],proof=previous.proofs?.[i];
+    if(!before?.galleryHash || !['listingId','sku','galleryHash','font','design','pieces','text'].every(k=>before[k]===item[k]) ||
+       !previous.examples?.[i] || !isCurrentShopArtwork(proof) || !proof.previewHash || !proof.engravingHash ||
+       proof.text!==item.text || proof.parts!==item.pieces || proof.designName!==order.orderId ||
+       !proof.designPath || proof.designPath!==previous.proofs[0].designPath)return 0;
+  }
+  return count;
+}
+
 export function batchListingRetry(batch,msg,history) {
   return pendingListingRetries(batch).length>0 && listingRetryOrderId(batch,msg,history)!==undefined;
 }
@@ -88,7 +105,7 @@ export function batchInscriptionTargets(batch,msg,correctInscription=false) {
 }
 
 // 每个商品图册只展示一次，并列出用到它的订单、件数和买家选项。
-function showListings(orders,event,say) {
+function showListings(orders,event,say,displayed) {
   const shown=new Map();
   for(const order of orders){
     const listings=shipmentListings(order);
@@ -105,6 +122,8 @@ function showListings(orders,event,say) {
   for(const {item,listing,lines} of shown.values()){
     const callId=randomUUID(),title=`${item.sku||item.listingId} · Etsy 商品图册`,url=`https://www.etsy.com/listing/${item.listingId}`;
     say(`Etsy 商品 ${item.listingId}${listing.title?`《${listing.title}》`:''}\n${lines.map(line=>'- '+line).join('\n')}\n\n`);
+    if(displayed.has(item.listingId))continue;
+    displayed.add(item.listingId);
     event({type:'tool-call',callId,name:'browser_screenshot',args:{title,browser:'edge'}});
     event({type:'tool-result',callId,name:'browser_screenshot',ok:true,data:{kind:'screenshot',title,browser:'edge',url,dataUrl:listing.dataUrl}});
   }
@@ -175,6 +194,7 @@ function failureSummary(orders) {
 
 export async function runOrderBatch({batch,history,workspace,signal,event,match,interpretReview,reviewInscription,reviewVisual,reviewPending,recordOrderWrite,onShipmentCheck,onArtworkStart,recheckOrderIds,retryOrderIds,correctInscription,cliPool=[],maxParallelOrders=MAX_PARALLEL_ORDERS,inspectListings,soloWorker=false}) {
   const sharedListings=new Map();
+  const displayed=new Set();
   const msg=history.findLast(m=>m.role==='user');
   const say=text=>event({type:'text-delta',text});
   const {orders,action}=batch;
@@ -289,7 +309,7 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
   const showOrderListings = listed => {
     if (!listed.length) return;
     for (const order of listed) if (order.orderNotice) say(`#${order.orderId} ${order.orderNotice}。\n\n`);
-    showListings(listed,event,say);
+    showListings(listed,event,say,displayed);
     say(`已打开 ${listed.length} 单的 Etsy 商品页（${idList(listed)}），接着去 Canva 出图。\n\n`);
   };
   const renderListed = (order, worker) => attempt(order,()=>withProgress(order,async()=>{
@@ -298,6 +318,7 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
     delete order.listingRetryIndex;
     for(;order.index<order.items.length;order.index++){
       if (completeSet.has(order.index)) continue;
+      const itemStartedAt=Date.now();
       for(let tries=0;;tries++){
         order.stage='source';
         try { await renderItem(order,history,workspace,signal,match,event,false,reviewVisual,worker,sharedListings); break; }
@@ -310,10 +331,16 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
           say(`#${order.orderId} 第 ${order.index+1} 件在「${stageName}」遇到瞬时异常（${error.message}），重试一次。\n\n`);
         }
       }
+      const finishedAt=Date.now();
+      const seconds=since=>((finishedAt-since)/1000).toFixed(1);
+      const total=order.previewStartedAt?`，含准备和等待共 ${seconds(order.previewStartedAt)} 秒`:'';
+      say(`#${order.orderId} 第 ${order.index+1} 件两页预览已生成，出图用时 ${seconds(itemStartedAt)} 秒${total}。\n\n`);
+      delete order.previewStartedAt;
     }
     order.status='ready';
   }));
   const prepareOneShipOrder = (order, worker) => attempt(order, () => withProgress(order, async () => {
+    if(!batch.craftOnly)order.previewStartedAt ??= Date.now();
     order.index = 0;
     for (let tries = 0; ; tries++) {
       try { await prepareArtwork(order, undefined, worker); break; }
@@ -370,16 +397,12 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
         for (const order of pending) {
           signal.throwIfAborted();
           await prepareOneShipOrder(order, null);
-        }
-        if (batch.craftOnly) return finishCraftCheck();
-        const listed = pending.filter(o => o.status === 'listed');
-        if (listed.length) {
-          showOrderListings(listed);
-          for (const order of listed) {
-            signal.throwIfAborted();
+          if (!batch.craftOnly && order.status==='listed') {
+            showOrderListings([order]);
             await renderListed(order, null);
           }
         }
+        if (batch.craftOnly) return finishCraftCheck();
       } else {
         // 发货员先按商品链接（Etsy listing）归组，单批最多并发 5 单，同款订单归同一个子助理 CLI 处理。
         if (pending.length > 1 || cliPool.length > 0) {
@@ -472,6 +495,7 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
     const targets = orders.filter(o => o.status === 'failed' && retryFailed.includes(o.orderId));
     if (targets.length) {
       for (const order of targets) {
+        const previous={...order};
         delete order.error;
         delete order.status;
         delete order.localArtworkChecked;
@@ -479,11 +503,19 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
         delete order.localCompleteIndices;
         delete order.listingRetryIndex;
         delete order.listingVerification;
+        delete order.previewStartedAt;
         order.stage = 'prepare';
         order.index = 0;
         order.proofs = [];
         order.examples = [];
         await prepareOneShipOrder(order, null);
+        const resume=order.status==='listed' && resumableProofCount(previous,order);
+        if(resume){
+          order.proofs=previous.proofs.slice(0,resume);
+          order.examples=previous.examples.slice(0,resume);
+          order.listingRetryIndex=resume;
+          say(`#${order.orderId} 已核对前 ${resume} 件预览，从第 ${resume+1} 件继续。\n\n`);
+        }
       }
       const listed = targets.filter(o => o.status === 'listed');
       if (listed.length) {

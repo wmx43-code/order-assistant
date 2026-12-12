@@ -138,13 +138,18 @@ test('Listing 产出图范例支持上传图片、SKU 覆盖、优先项目、�
     listingId: '4560489572',
     canvaProject: 'DemoBBQ',
     canvaPages: { examplePage: 4, fontPage: 10, designPage: 9 },
+    canvaNumbers: '同号 F5=3',
     note: '三件套横向排列',
   });
   assert.deepEqual(findListingExample('env_demo', '4560489572')?.canvaPages, { examplePage: 4, fontPage: 10, designPage: 9 });
+  assert.equal(findListingExample('env_demo','4560489572').canvaNumbers,'同号 F5=3');
+  assert.throws(()=>saveListingExample('env_demo',{listingId:'4560489572',canvaNumbers:'D0=7'}),/编号格式/);
   assert.throws(() => saveListingExample('env_demo', { listingId: '4560489572', canvaPages: { examplePage: 0, fontPage: 1, designPage: 2 } }), /Canva 页码配置/);
   // Switching canvaProject clears stale canvaPages unless new pages are provided.
   saveListingExample('env_demo', { listingId: '4560489572', canvaProject: 'DemoBBQ2' });
   assert.equal(findListingExample('env_demo', '4560489572')?.canvaPages, null);
+  assert.equal(findListingExample('env_demo','4560489572').canvaNumbers,'');
+  assert.throws(()=>saveListingExample('env_demo',{listingId:'4560489572',canvaNumbers:'同号'}),/三页页码/);
   saveListingExample('env_demo', { listingId: '4560489572', canvaProject: 'DemoBBQ', canvaPages: { examplePage: 4, fontPage: 10, designPage: 9 } });
   const savedSku = await saveListingExampleImage('env_demo', {
     listingId: '4560489572',

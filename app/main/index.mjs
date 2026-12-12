@@ -35,6 +35,7 @@ import {
   saveCliOverride, testApiProviderConnection,
 } from './agent/connectors.mjs';
 import { startOrderActions } from '../tools/order-batch.mjs';
+import { transferArtworkDetail } from '../tools/artwork-detail.mjs';
 import { formatBatchDispatchSummary } from '../tools/batch-planner.mjs';
 import { dxmSearch, isAppTab } from '../../lib/dxm.mjs';
 import { logisticsRequest, startOrderAction, listingVerificationEntries } from '../tools/order-actions.mjs';
@@ -202,8 +203,7 @@ function deriveTaskStatus(session, terminal) {
   return { status: 'done', statusText: '空闲' };
 }
 
-async function spawnShipperTasks({ parentSession, plan, flow, event }) {
-  const models = await listModels().catch(() => []);
+async function spawnShipperTasks({ parentSession, plan, flow, event, models=[] }) {
   const envId = flow.orders[0]?.envId || parentSession.shop?.envId;
   const waveEntries = [];
   const summaryTasks = [];
@@ -244,6 +244,8 @@ async function spawnShipperTasks({ parentSession, plan, flow, event }) {
       for (const target of childBatch.orders) {
         const src = worker.orders.find(o => o.orderId === target.orderId);
         if (!src) continue;
+        transferArtworkDetail(src,target);
+        if (src.previewStartedAt) target.previewStartedAt = src.previewStartedAt;
         if (src.listingIds?.length) target.listingIds = [...src.listingIds];
         if (src.listingShopKey) target.listingShopKey = src.listingShopKey;
         if (src.listingShopLabel) target.listingShopLabel = src.listingShopLabel;

@@ -195,6 +195,7 @@ export async function listShopListings(envId, { refresh = false, cfg = DEFAULT_D
       title: record.title,
       canvaProject: record.canvaProject,
       canvaPages: record.canvaPages || null,
+      canvaNumbers: record.canvaNumbers || '',
       note: record.note,
       hasEffect: Boolean(loaded?.effectDataUrl),
       hasEngraving: Boolean(loaded?.engravingDataUrl),

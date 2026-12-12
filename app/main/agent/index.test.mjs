@@ -25,7 +25,7 @@ async function fixture(t, name, sources = {}) {
     delete globalThis.generatedChatImage;
     rmSync(workspaceDir,{recursive:true,force:true});
   });
-  const {runTurn,reviewCanvaArtwork} = await import(entry);
+  const {runTurn,reviewCanvaArtwork,compareListingCharts} = await import(entry);
   const options = {settings:{workspaceDir},signal:new AbortController().signal,event() {}};
   const shop = {envId:'demo',name:'Studio'};
   function chat(text, opts = {}) {
@@ -34,8 +34,28 @@ async function fixture(t, name, sources = {}) {
     const session = {id:'session', history, ...compacted, orderAction, role, ...(shopRole && {shop,shopRole})};
     return runTurn({...options,session,...rest});
   }
-  return {chat,workspaceDir,reviewCanvaArtwork};
+  return {chat,workspaceDir,reviewCanvaArtwork,compareListingCharts};
 }
+
+test('固定页首次比对一次发送图表，不依赖工具提交，拒绝含糊结果',async t=>{
+  const {compareListingCharts,workspaceDir}=await fixture(t,'chart-lookup');
+  const reference={images:Array(4).fill('data:image/jpeg;base64,AA=='),summary:{item:{font:8,design:2}}};
+  const compare=()=>compareListingCharts({select:async()=>({cli:{},model:'vision'}),settings:{},cwd:workspaceDir},reference,new AbortController().signal);
+  let calls=0;
+  globalThis.agentChatModel=async({tools,settings,attachmentInput,event})=>{
+    calls++;
+    assert.deepEqual(tools,[]);
+    assert.equal(settings.maxSteps,1);
+    assert.equal((await attachmentInput.blocks()).length,4);
+    event({type:'text-delta',text:'{"matched":true,"canvaFont":3,"canvaDesign":7}'});
+  };
+  assert.deepEqual(await compare(),{canvaFont:3,canvaDesign:7});
+  assert.equal(calls,1);
+  for(const text of ['看起来一样','{"matched":false}','{"matched":true,"canvaFont":1,"canvaDesign":0}']){
+    globalThis.agentChatModel=({event})=>event({type:'text-delta',text});
+    await assert.rejects(compare(),/无法确定 Etsy F8 D2/);
+  }
+});
 
 const imageLib = new URL('../../../lib/meishu-ai-image.mjs', import.meta.url).href;
 const samplePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/bJ8AAAAASUVORK5CYII=','base64');
@@ -177,6 +197,11 @@ test('发货员直接处理暂停批次和旧版失败批次的明确重试', as
       }`,
   });
   const legacy={orderId:'4275274399',status:'failed',stage:'source',items:[{listingId:'4558458033'}],error:'读取 Etsy 商品页 4558458033 失败：Error: 无法核实公开商品页的店铺和描述，请检查商品页是否可访问'};
+  const failed={kind:'batch',action:'ship',stage:'done',orders:['123456','789012'].map(orderId=>({orderId,status:'failed',stage:'exampleApproval'}))};
+  const retried=[];
+  globalThis.agentChatModel=assert.fail;
+  await chat('#123456、#789012 重新出图',{shopRole:'shipper',orderAction:failed,event:e=>retried.push(e)});
+  assert.equal(retried.find(e=>e.type==='retry-test')?.batch,failed);
   for (const [stage,order] of [['listing-retry',{orderId:'4275274399',status:'listing-retry'}],['done',legacy]]) {
     const orderAction={kind:'batch',action:'ship',stage,orders:[order]};
     const events=[];

@@ -67,6 +67,7 @@ function ListingExampleEditor({
   const [fontPage, setFontPage] = useState<string>(current?.canvaPages?.fontPage ? String(current.canvaPages.fontPage) : '')
   const [designPage, setDesignPage] = useState<string>(current?.canvaPages?.designPage ? String(current.canvaPages.designPage) : '')
   const [note, setNote] = useState<string>(current?.note || '')
+  const [numbers, setNumbers] = useState(current?.canvaNumbers || '')
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState('')
   const [err, setErr] = useState('')
@@ -77,11 +78,13 @@ function ListingExampleEditor({
     setFontPage(current?.canvaPages?.fontPage ? String(current.canvaPages.fontPage) : '')
     setDesignPage(current?.canvaPages?.designPage ? String(current.canvaPages.designPage) : '')
     setNote(current?.note || '')
+    setNumbers(current?.canvaNumbers || '')
     setStatus('')
     setErr('')
-  }, [current?.key, current?.canvaProject, current?.canvaPages?.examplePage, current?.canvaPages?.fontPage, current?.canvaPages?.designPage, current?.note, activeSku])
+  }, [current?.key, current?.canvaProject, current?.canvaPages?.examplePage, current?.canvaPages?.fontPage, current?.canvaPages?.designPage, current?.canvaNumbers, current?.note, activeSku])
 
   const metaChanged =
+    numbers.trim() !== (current?.canvaNumbers || '') ||
     project.trim() !== (current?.canvaProject || '') ||
     examplePage.trim() !== (current?.canvaPages?.examplePage ? String(current.canvaPages.examplePage) : '') ||
     fontPage.trim() !== (current?.canvaPages?.fontPage ? String(current.canvaPages.fontPage) : '') ||
@@ -165,6 +168,7 @@ function ListingExampleEditor({
         title: item.title,
         canvaProject: project.trim() || null,
         canvaPages,
+        canvaNumbers: numbers.trim(),
         note: note.trim(),
       })
       await onUpdated()
@@ -280,14 +284,14 @@ function ListingExampleEditor({
 
       <div className="grid gap-1">
         <label className="text-[11px] text-muted" htmlFor={`listing-project-${item.listingId}`}>
-          优先 Canva 项目（可选）
+          指定 Canva 项目（可选）
         </label>
         <select
           id={`listing-project-${item.listingId}`}
           value={project}
           disabled={busy}
           className="w-full rounded-md border border-line bg-sidebar px-2 py-1 text-xs"
-          onChange={e => setProject(e.target.value)}
+          onChange={e => { setProject(e.target.value); setNumbers(''); setExamplePage(''); setFontPage(''); setDesignPage('') }}
         >
           <option value="">自动选择（按默认顺序）</option>
           {projectChoices.map(name => (
@@ -297,7 +301,7 @@ function ListingExampleEditor({
       </div>
 
       <div className="grid gap-1">
-        <span className="text-[11px] text-muted">Canva 固定页码（可选，首次出图成功后自动记住，之后秒定位）</span>
+        <span className="text-[11px] text-muted">Canva 固定页码，依次为样例、字体表、图案表</span>
         <div className="grid grid-cols-3 gap-1.5">
           <input
             type="number"
@@ -307,7 +311,7 @@ function ListingExampleEditor({
             disabled={busy}
             placeholder="样例页"
             className="w-full rounded-md border border-line bg-sidebar px-2 py-1 text-xs"
-            onChange={e => setExamplePage(e.target.value)}
+            onChange={e => { setExamplePage(e.target.value); setNumbers('') }}
           />
           <input
             type="number"
@@ -317,7 +321,7 @@ function ListingExampleEditor({
             disabled={busy}
             placeholder="字体表页"
             className="w-full rounded-md border border-line bg-sidebar px-2 py-1 text-xs"
-            onChange={e => setFontPage(e.target.value)}
+            onChange={e => { setFontPage(e.target.value); setNumbers('') }}
           />
           <input
             type="number"
@@ -327,11 +331,21 @@ function ListingExampleEditor({
             disabled={busy}
             placeholder="图案表页"
             className="w-full rounded-md border border-line bg-sidebar px-2 py-1 text-xs"
-            onChange={e => setDesignPage(e.target.value)}
+            onChange={e => { setDesignPage(e.target.value); setNumbers('') }}
           />
         </div>
       </div>
 
+      <div className="grid gap-1">
+        <label className="text-[11px] text-muted" htmlFor={`listing-chart-${item.listingId}`}>Etsy → Canva 编号（可选）</label>
+        <input id={`listing-chart-${item.listingId}`} type="text" maxLength={1000} value={numbers}
+          disabled={busy || !project || !examplePage || !fontPage || !designPage}
+          className="w-full rounded-md border border-line bg-sidebar px-2 py-1 text-xs"
+          placeholder="同号 或 F5=3 D2=7" onChange={e => setNumbers(e.target.value)} />
+        <p className="text-[11px] leading-relaxed text-muted">
+          两张表的编号都一致时填写“同号”。编号不同可填 F5=3 D2=7，表示字体 5 对应 3、图案 2 对应 7。留空优先用已核实的记录。
+        </p>
+      </div>
       <div className="grid gap-1">
         <label className="text-[11px] text-muted" htmlFor={`listing-note-${item.listingId}`}>
           排版/比图说明（可选）

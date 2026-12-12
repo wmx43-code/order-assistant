@@ -10,11 +10,13 @@ import { applyCountryLogistics, getActiveLogisticsSettings, logisticsSummary, pa
 import { activePackages, reconcileAudit, submitPackageForm } from '../../lib/dxm-actions.mjs';
 import { ArtworkListingError, artworkItems, artworkSampleFields, listingOptions, mergeElementTransform } from '../../lib/order-artwork.mjs';
 import { isCurrentShopArtwork } from '../../lib/canva-layout.mjs';
-import { rememberCanvaExample, canvaPageIndex, canvaProjects, reviewedGallery, reviewedExample, reviewedProductExample, reviewedListingPages, previewCanvaExample, resolveCanvaOptions, createCanvaProof, exportCanvaProofJpegs, galleryAssetSet, readShopCanvaExample } from '../../lib/canva-editor.mjs';
+import { listingNumbers, literalInscription } from '../../lib/listing-artwork.mjs';
+import { keepArtworkDetail, takeArtworkDetail } from './artwork-detail.mjs';
+import { discoverShopExample, listingChartExample, rememberCanvaExample, canvaPageIndex, canvaProjects, reviewedGallery, reviewedExample, reviewedProductExample, reviewedListingPages, previewCanvaExample, resolveCanvaOptions, createCanvaProof, exportCanvaProofJpegs, galleryAssetSet, readShopCanvaExample } from '../../lib/canva-editor.mjs';
 import { galleryAssetSet as shopGalleryAssetSet, missingShopCanvaMaterial, readShopCanvaProject, shopCanvaExample, shopCanvaPreviewHints, shopCanvaSource } from '../../lib/shop-canva-project.mjs';
 import { pageKey } from '../../lib/page-url.mjs';
 import { defaultCacheDir, shopFolderName } from '../shops/cache.mjs';
-import { numberedEngravingRule, readListingExampleImages, readShopSettings, rememberEngravingRule, saveListingExample, shopCanvaProjectNames } from '../shops/shop-settings.mjs';
+import { findListingExample, numberedEngravingRule, readListingExampleImages, readShopSettings, rememberEngravingRule, saveListingExample, shopCanvaProjectNames } from '../shops/shop-settings.mjs';
 import { artworkProcessQuestion, artworkProcessReply, shipmentProcessReview } from '../sku/artwork-categories.mjs';
 import { findSheetMatches, loadProductSheet } from '../sku/product-sheet.mjs';
 import { normalizeListingImageKey } from './batch-planner.mjs';
@@ -109,6 +111,10 @@ export async function inspectOrderListingIds(flow, signal) {
     const detail = await getOrderDetail(flow);
     signal?.throwIfAborted();
     const packages = activePackages(detail, flow.action || 'ship');
+    if(flow.action==='ship' && detail?.envId===flow.envId && detail.orderId===flow.orderId &&
+        detail.packages?.length && detail.packages.every(pkg=>String(pkg.orderId)===flow.orderId)) {
+      keepArtworkDetail(flow,detail);
+    }
     const ids = [...(flow.listingIds || [])];
     const imageKeys = [...(flow.listingImageKeys || [])];
     let detectedShop = flow.shopName || detail?.shopName || '';
@@ -174,6 +180,28 @@ function itemListingExample(flow, item) {
   if (!flow?.envId || !item?.listingId) return null;
   try { return readListingExampleImages(flow.envId, item.listingId, item.sku); }
   catch { return null; }
+}
+
+function rememberVerifiedExample(flow,item,proof) {
+  const example=flow.example;
+  if(flow.adjustment || !proof.sampleLayout?.verified || proof.parts!==item.pieces ||
+     !proof.font || !proof.family || !proof.design || !flow.galleryHash) return;
+  const {template,examplePage,fontPage,designPage}=example;
+  if(!template || ![examplePage,fontPage,designPage].every(n=>Number.isSafeInteger(n)&&n>0))return;
+  try {
+    rememberCanvaExample(item,flow.galleryHash,example,{
+      ...example,font:proof.font,design:proof.design,fontSelection:{family:proof.family},
+      designAsset:proof.designAsset||example.designAsset,
+    });
+    if (!flow.envId || !item.listingId || !example.projectShop) return;
+    const current=findListingExample(flow.envId,item.listingId,item.sku);
+    if (current?.canvaPages || (current?.canvaProject && current.canvaProject!==template)) return;
+    const title=listingCache.get(flow)?.get(item.listingId)?.title;
+    saveListingExample(flow.envId,{
+      listingId:item.listingId,sku:current?.sku ?? null,...(title&&!current?.title&&{title}),
+      canvaProject:template,canvaPages:{examplePage,fontPage,designPage},
+    });
+  } catch { /* A cache write failure must not discard a verified preview. */ }
 }
 
 function rankCanvaProjectCards(cards, item, listing, listingExample = null) {
@@ -315,7 +343,7 @@ function inscriptionParseOptions(semantics) {
 
 async function checkShipmentProcess(flow,signal,{processChanges=[],onArtworkProcessMessage}) {
   const {detail,packages,order,source,notice,fetchedAt}=await resolveArtworkOrder({
-    envId:flow.envId,orderId:flow.orderId,selectPackages:detail=>activePackages(detail,'ship'),readEtsy:etsyOrder,
+    envId:flow.envId,orderId:flow.orderId,detail:takeArtworkDetail(flow),selectPackages:detail=>activePackages(detail,'ship'),readEtsy:etsyOrder,
     readDxm:getOrderDetail,discoverAds:discoverEnvs,
   },signal);
   const sheet = await loadProductSheet().catch(() => null);
@@ -428,8 +456,14 @@ async function beginShipmentArtwork(flow,signal,{reviewInscription,processChange
   await resolveOrderFolderInfo(flow, { packages, sheet, signal });
   if (reviewInscription) {
     flow.engravingSemantics = semantics;
-    flow.inscriptionPending = items.map((_, index) => ({ index }));
-    flow.stage = 'inscription';
+    const standardRules = (semantics||'').split('\n').every(rule =>
+      ['', numberedEngravingRule, 'F数字=字体，D数字=图案'].includes(rule.trim()));
+    flow.inscriptionPending = items.flatMap((item, index) => {
+      if (standardRules && literalInscription(item) && inscriptionValues(item, item) &&
+          findListingExample(flow.envId, item.listingId, item.sku)?.canvaPages) return [];
+      return [{ index }];
+    });
+    flow.stage = flow.inscriptionPending.length ? 'inscription' : 'source';
   } else {
     flow.stage = 'source';
   }
@@ -715,6 +749,10 @@ async function applyLocalArtworkCheck(flow, workspace, onLocalArtworkMessage) {
 }
 
 export async function prepareShipment(flow,signal,withExampleImage=true,{reviewInscription,processChanges,onArtworkProcessMessage,onArtworkStart,craftOnly,worker,sharedListings,workspace,onLocalArtworkMessage}={}) {
+  // Reuse native layers only within this pass. A retry can follow a shop edit.
+  materialCache.delete(flow);
+  exampleCache.delete(flow);
+  listingCache.delete(flow);
   if (flow.stage === 'prepare' || flow.stage === 'artwork-process' && processChanges?.length) {
     await beginShipmentArtwork(flow,signal,{reviewInscription,processChanges,onArtworkProcessMessage,onArtworkStart,craftOnly});
   }
@@ -967,7 +1005,7 @@ export function applyOrderRevision(flow,itemIndex,patch={},target) {
     example.canvaFont=patch.canvaFont;delete example.font;delete example.fontSelection;
   }
   if(example&&Number.isSafeInteger(patch?.canvaDesign)&&patch.canvaDesign>0&&patch.canvaDesign!==example.canvaDesign){
-    example.canvaDesign=patch.canvaDesign;delete example.design;
+    example.canvaDesign=patch.canvaDesign;delete example.design;delete example.designAsset;
   }
   const scope=target||patch.target||'both';
   const previous=flow.adjustments?.[i]||{};
@@ -1203,8 +1241,9 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
       const matchedPreferredProjects=preferredProjectName
         ? projects.filter(p=>String(p?.source?.name || '').trim().toLowerCase()===preferredProjectName)
         : [];
-      // When the Listing explicitly pins a Canva project, strictly scope to ONLY that project —
-      // never search or open unrelated shop projects like BBQ / 蛋糕四件套.
+      if (preferredProjectName && !matchedPreferredProjects.length) {
+        throw Error('Listing 指定的 Canva 项目不在当前店铺，请核对店铺设置中的项目名称');
+      }
       const activeProjects=matchedPreferredProjects.length ? matchedPreferredProjects : projects;
       let shopCards=[];
       if(activeProjects.length) {
@@ -1229,14 +1268,34 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
         }
         if (!shopCards.length) throw firstError;
         flow.projectCards=shopCards;
+        const pins=listingExample?.config?.canvaPages;
+        let stalePages=false;
+        if (pins && resolvedPairs.length===1) {
+          const {proj,card}=resolvedPairs[0];
+          let registered;
+          try { registered=shopCanvaExample(proj,{...item,galleryAssets:shopGalleryAssetSet(listing)}); } catch {}
+          const candidate=listingChartExample(item,card,listingExample.config,registered);
+          if(candidate){
+            onCanvaProgress?.(`已定位《${card.name}》样例 ${pins.examplePage}、字体表 ${pins.fontPage}、图案表 ${pins.designPage}。正在核对原生图层。`);
+            try {
+              const verified=await readShopCanvaExample(candidate,item,signal,!batch,proofMaterials(flow,item));
+              const {dataUrl,...example}=verified;
+              return showExample(flow,msg,item,{...example,nativeLayout:true},dataUrl);
+            } catch(error) {
+              signal.throwIfAborted();
+              if(!batch||listingExample.config.canvaNumbers||/登录|网络|连接已中断/.test(error.message))throw error;
+              stalePages=true;
+              onCanvaProgress?.('原页码未通过原生图层核对，正在重新读取当前素材库。');
+            }
+          }
+        }
         const review=async candidate=>{
           if(!candidate)return null;
-          const fastSignal = AbortSignal.any([signal, AbortSignal.timeout(18000)]);
-          try { return await readShopCanvaExample(candidate,item,fastSignal,!batch,proofMaterials(flow,item)); }
+          try { return await readShopCanvaExample(candidate,item,signal,!batch,proofMaterials(flow,item)); }
           catch(error){ signal.throwIfAborted();return null; }
         };
         const galleryAssets=shopGalleryAssetSet(listing);
-        if (!listingExample?.config?.canvaPages) {
+        if (!pins) {
           for (const {proj,card} of resolvedPairs) {
             const known=reviewedProductExample(item,card.url);
             const scoped=known&&{...known,template:card.name,templateUrl:card.url,projectShop:card.projectShop};
@@ -1247,8 +1306,15 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
               try { registered=shopCanvaExample(proj,candidate); } catch {}
               verified=await review(registered);
             }
-            if(verified){const {dataUrl,...example}=verified;return showExample(flow,msg,item,example,dataUrl);}
+            if(verified){const {dataUrl,...example}=verified;return showExample(flow,msg,item,{...example,nativeLayout:true},dataUrl);}
           }
+        }
+        if(batch&&(!pins||stalePages||(!listingExample.config.canvaNumbers&&!listingExample.effectDataUrl))){
+          for(const card of rankCanvaProjectCards(shopCards,item,listing,listingExample)){
+            const verified=await discoverShopExample(card,item,listing,signal,{...proofMaterials(flow,item),progress:onCanvaProgress,pins});
+            if(verified)return showExample(flow,msg,item,verified);
+          }
+          if(stalePages)throw Error('旧页码已失效，当前素材库未找到能同时核实实物、字体和图案的样例，已保留原画布。');
         }
       } else {
         const key=JSON.stringify([item.listingId,item.pieces,item.font,item.design,flow.galleryHash]);
@@ -1267,7 +1333,7 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
       const savedProjName = String(listingExample?.config?.canvaProject || '').trim().toLowerCase();
       let fastCard = null;
       let fastPages = null;
-      if (savedPages) {
+      if (savedPages && flow.projectCards.length===1) {
         fastCard = (savedProjName
           ? flow.projectCards.find(c => String(c.name || '').toLowerCase() === savedProjName || String(c.label || '').toLowerCase() === savedProjName)
           : null) || flow.projectCards[0] || null;
@@ -1290,6 +1356,9 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
           const hints = matchedProject ? shopCanvaPreviewHints(matchedProject, scopedItem, fastPages) : {};
           flow.selectedTemplate = fastCard.label;
           flow.preview = await previewCanvaExample(fastCard.name, item, signal, fastCard.url, fastPages, { projectShop: fastCard.projectShop, ...hints });
+          if (savedPages && listingExample.config.canvaNumbers) {
+            flow.preview.pinnedNumbers=listingNumbers(item,listingExample.config);
+          }
           flow.stage = 'matchOptions';
           const listingImg = activeListing?.dataUrl || session.history.findLast(m => m.toolResult?.data?.kind === 'screenshot' && m.toolResult.data.url === `https://www.etsy.com/listing/${item.listingId}`)?.toolResult.data.dataUrl;
           if (listingImg && flow.preview?.charts?.font?.dataUrl && flow.preview?.charts?.design?.dataUrl) {
@@ -1317,13 +1386,14 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
             const designImgIdx = images.length;
             parts.push(`图${designImgIdx}为 Canva 图案表（第 ${flow.preview.charts.design.page} 页）`);
             const imageGuide = `已直接命中该 Listing 记住的 Canva 页码（《${fastCard.label}》第 ${flow.preview.examplePage}/${flow.preview.charts.font.page}/${flow.preview.charts.design.page} 页）。依次查看 ${images.length} 幅高清原图：${parts.join('，')}。对照图1中买家所选的 Font ${item.font}、Design ${item.design}，在图${fontImgIdx}和图${designImgIdx}中找出字形与图标形状一模一样的独立素材，直接调用 order_action_step({canvaFont,canvaDesign}) 提交；若某页不对或找不到该图案，再调用 order_action_step({template}) 查看缩略图索引更换页码。`;
-            const summary = { stage: 'matchOptions', item, projects: flow.projects, template: flow.preview.template, examplePage: flow.preview.examplePage, detectedPieces: detectedCount, fontPage: flow.preview.charts.font.page, designPage: flow.preview.charts.design.page, ...(hasExampleImg && { hasListingExample: true }), message: imageGuide };
+            const summary = { stage: 'matchOptions', item, projects: flow.projects, template: flow.preview.template, examplePage: flow.preview.examplePage, detectedPieces: detectedCount, fontPage: flow.preview.charts.font.page, designPage: flow.preview.charts.design.page, ...(hasExampleImg && { hasListingExample: true }), message: imageGuide, fixedPages: Boolean(savedPages) };
             return { data: summary, summary, images };
           }
           delete flow.preview;
         } catch (error) {
           signal.throwIfAborted();
           delete flow.preview;
+          if (savedPages) throw Error(`Listing 固定页读取失败（${fastPages.examplePage}/${fastPages.fontPage}/${fastPages.designPage}）：${error.message}`, {cause:error});
         }
       }
 
@@ -1421,30 +1491,17 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
         return {data:summary,summary,images};
       }
       if(![args.canvaFont,args.canvaDesign].every(n=>Number.isSafeInteger(n)&&n>0))throw Error('请选择原图上可核实的正整数编号');
-      const options=await resolveCanvaOptions(preview,args.canvaFont,args.canvaDesign,signal,item);
-      const {dataUrl,template,examplePage,projectShop,sample,detectedPieces}=preview;
-      if (Number.isInteger(detectedPieces) && detectedPieces > 0) item.pieces = detectedPieces;
-      const example={template,templateUrl:preview.templateUrl,examplePage,fontPage:preview.charts.font.page,designPage:preview.charts.design.page,
-        ...options,...(projectShop&&{projectShop}),...(sample&&{sample}),...(detectedPieces&&{parts:detectedPieces})};
-      rememberCanvaExample(item,flow.galleryHash,preview,example);
-      if (flow.envId && item.listingId && template && Number.isInteger(examplePage) && Number.isInteger(preview.charts?.font?.page) && Number.isInteger(preview.charts?.design?.page)) {
-        try {
-          const existingEx = itemListingExample(flow, item);
-          saveListingExample(flow.envId, {
-            listingId: item.listingId,
-            sku: existingEx?.config?.sku ?? null,
-            ...(listingCache.get(flow)?.get(item.listingId)?.title && !existingEx?.config?.title
-              ? { title: listingCache.get(flow).get(item.listingId).title }
-              : {}),
-            canvaProject: template,
-            canvaPages: {
-              examplePage,
-              fontPage: preview.charts.font.page,
-              designPage: preview.charts.design.page,
-            },
-          });
-        } catch { /* 自动记忆页码失败不影响主出图流程 */ }
+      if(Object.entries(preview.pinnedNumbers||{}).some(([field,n])=>n!=null && args[field]!==n)) {
+        throw Error('图表比对结果与 Listing 中指定的编号冲突，请核对 Etsy → Canva 编号。');
       }
+      const selectedFont=preview.fontSelections?.[args.canvaFont];
+      const options=batch && preview.projectShop
+        ? {canvaFont:args.canvaFont,canvaDesign:args.canvaDesign,...(selectedFont&&{fontSelection:selectedFont})}
+        : await resolveCanvaOptions(preview,args.canvaFont,args.canvaDesign,signal,item);
+      const {dataUrl,template,examplePage,projectShop,sample,detectedPieces}=preview;
+      if (item.pieces===1 && detectedPieces>1 && !sample) throw Error('单件商品未能分离出独立样例，请核对样例页，已保留订单件数');
+      const example={template,templateUrl:preview.templateUrl,examplePage,fontPage:preview.charts.font.page,designPage:preview.charts.design.page,
+        ...options,...(projectShop&&{projectShop}),...(sample&&{sample}),...(!sample&&detectedPieces&&{parts:detectedPieces})};
       return showExample(flow,msg,item,example,dataUrl);
     }
     if(flow.stage==='exampleApproval') {
@@ -1454,16 +1511,19 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
       const first=flow.proofs[0];
       const prior=flow.proofs[flow.index] || (first && {designPath:first.designPath,designName:first.designName});
       const listingExample=itemListingExample(flow,item);
+      const fixedLayout=!!(flow.example.nativeLayout || (flow.example.projectShop && listingExample?.config?.canvaPages));
+      if(fixedLayout && listingExample?.config?.note)onCanvaProgress?.(`本单按固定样例排版，请对照 Listing 说明复核预览。“${listingExample.config.note}”`);
       const hasReference=Boolean(listingExample?.effectDataUrl||listingExample?.engravingDataUrl||listingExample?.config?.note);
-      const scopedVisual = reviewVisual
+      const scopedVisual = reviewVisual && !fixedLayout
         ? (previews, sig) => reviewVisual(hasReference ? {
             ...previews,
             ...(listingExample?.effectDataUrl ? { referenceEffect: listingExample.effectDataUrl } : {}),
             ...(listingExample?.engravingDataUrl ? { referenceEngraving: listingExample.engravingDataUrl } : {}),
             ...(listingExample?.config?.note ? { referenceNote: listingExample.config.note } : {}),
           } : previews, sig, worker)
-        : reviewVisual;
+        : undefined;
       const {dataUrl,engravingUrl,...proof}=await createCanvaProof(flow.example,{...item,font:flow.example.canvaFont,design:flow.example.canvaDesign},flow.orderId,signal,flow.adjustment,prior,flow.items.length,flow.index,cache,texts,prepareNextOrder,onCanvaProgress,scopedVisual);
+      rememberVerifiedExample(flow,item,proof);
       flow.example.font=proof.font;flow.example.design=proof.design;
       proof.captureLabel=flow.items.length===1?proof.designName:`${proof.designName} · 第 ${flow.index+1} 件`;
       flow.proofs[flow.index]=proof;ask(flow,msg,'sample');
