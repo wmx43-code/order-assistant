@@ -13,6 +13,25 @@ export type Shop = {
 export type Manager = { id: string; title: string; managedShops: string[]; avatar?: string | null }
 export type ShopRole = 'shipper' | 'kefu' | 'meishu'
 export type RoleInfo = { id: ShopRole; name: string; icon: 'Truck' | 'MessagesSquare' | 'Palette'; panel: 'orders' | 'kefu' | 'meishu' }
+export type TaskMeta = {
+  kind?: string
+  conversationId?: string
+  buyerName?: string
+  tags?: string[]
+  messageCount?: number
+  workerLabel?: string
+  cliName?: string
+  listingLabel?: string
+  listingIds?: string[]
+  sharedByImages?: boolean
+  orderIds?: string[]
+  action?: 'ship' | 'audit'
+  waveIndex?: number
+  status?: 'queued' | 'running' | 'waiting' | 'done' | 'failed'
+  statusText?: string
+  createdAt?: number
+  updatedAt?: number
+}
 export type Session = {
   shopRole?: ShopRole
   hasHistory?: boolean
@@ -22,6 +41,8 @@ export type Session = {
   role?: string
   shop?: Shop
   parentId?: string
+  taskParentId?: string | null
+  taskMeta?: TaskMeta | null
   modelId?: string
   effort?: string
   busy?: boolean
@@ -47,6 +68,7 @@ export type Settings = {
   maxSteps?: number
   workspaceDir?: string
   permissions?: { mode: PermissionMode; allow: string[]; deny: string[] }
+  allowedClis?: string[] | null
 }
 export type Result = {
   ok?: boolean
@@ -62,6 +84,21 @@ export type AttachmentApi = {
   save(file: { name: string; mime: string; dataBase64: string }): Promise<Attachment | Attachment[]>
   preview(id: string): Promise<string | null>
 }
+export type KefuHistoryMessage = {
+  id: string
+  conversationId: string
+  buyerName?: string
+  from: 'buyer' | 'shop' | string
+  text: string
+  zh?: string
+  translationState?: string
+  at?: number | null
+  timeLabel?: string
+  dateLabel?: string
+  localImages?: string[]
+  imageDataUrls?: string[]
+  avatarDataUrl?: string | null
+}
 export type Message = {
   attachments?: Attachment[]
   id: string
@@ -70,6 +107,7 @@ export type Message = {
   at?: number
   text?: string
   ts?: number
+  kefuMessage?: KefuHistoryMessage
   toolCalls?: { id: string; name: string; args?: unknown }[]
   toolResult?: { name?: string; ok?: boolean; error?: string; data?: unknown; callId?: string }
   shopReceipt?: { childId?: string; shop?: Shop; ok?: boolean; summary?: string; error?: string }
@@ -98,6 +136,44 @@ export type ReviewChoices = Record<string, ReviewPick[]>
 export function isReviewCard(data: unknown): data is ReviewCard {
   return !!data && typeof data === 'object' && 'kind' in data && data.kind === 'review-card' &&
     'cardId' in data && typeof data.cardId === 'string' && 'packages' in data && Array.isArray(data.packages)
+}
+export type CliCatalogEntry = {
+  id: string
+  name: string
+  vendor: string
+  description: string
+  installCmd: string
+  loginCmd: string
+  docsUrl: string
+}
+export type ApiPreset = {
+  id: string
+  name: string
+  protocol: 'openai' | 'anthropic'
+  baseUrl: string
+  defaultModels: string[]
+  supportsVision: boolean
+}
+export type ApiProviderConfig = {
+  id: string
+  name: string
+  protocol: 'openai' | 'anthropic'
+  baseUrl: string
+  hasApiKey: boolean
+  apiKeyMasked: string
+  models: string[]
+  enabled: boolean
+  supportsVision: boolean
+  updatedAt?: string | null
+}
+export type ConnectorsSnapshot = {
+  ok?: boolean
+  canceled?: boolean
+  clis: NonNullable<Status['clis']>
+  catalog: CliCatalogEntry[]
+  presets: ApiPreset[]
+  cliOverrides: Record<string, { customPath?: string }>
+  apiProviders: ApiProviderConfig[]
 }
 export type UpdateStatus = {
   currentVersion: string
@@ -152,12 +228,18 @@ export type Status = {
   ads?: { ok?: boolean; detail?: string }
   dxm?: { ok?: boolean; edgeRunning?: boolean; loggedIn?: boolean; detail?: string }
   clis?: {
+    id?: string
+    kind?: 'api' | 'cli'
+    protocol?: string
+    baseUrl?: string
+    version?: string
     available?: boolean
     installed?: boolean
     name?: string
     label?: string
     path?: string
     reason?: string
+    models?: { id: string; label?: string }[]
   }[]
 }
 export type Item = {
@@ -241,7 +323,64 @@ export type ProductSheetStatus = {
   importedAt: string | null
   rows: number | null
 }
-export type ShopSettings = { canvaProject: string | null; engravingSemantics: string }
+export type ShopSettings = { canvaProject: string | null; canvaProjects?: string[]; engravingSemantics: string }
+export type ListingExampleItem = {
+  key: string
+  listingId: string
+  sku: string | null
+  title?: string
+  canvaProject: string | null
+  note: string
+  hasEffect: boolean
+  hasEngraving: boolean
+  effectPreview: string | null
+  engravingPreview: string | null
+  updatedAt: string | null
+}
+export type ShopListingEntry = {
+  listingId: string
+  title: string
+  skus: string[]
+  orderCount: number
+  thumbDataUrl: string | null
+  configured: boolean
+  examples: ListingExampleItem[]
+}
+export type ShopListingsResult = {
+  shopName: string
+  displayName: string
+  listings: ShopListingEntry[]
+  refreshedAt: string | null
+  warning: string | null
+}
+export type ListingExampleSavePayload = {
+  listingId: string
+  sku?: string | null
+  title?: string
+  canvaProject?: string | null
+  note?: string
+  clearEffect?: boolean
+  clearEngraving?: boolean
+  remove?: boolean
+}
+export type ListingExampleSaveResult = {
+  canceled?: boolean
+  removed?: boolean
+  key?: string
+  config?: {
+    key: string
+    listingId: string
+    sku: string | null
+    title?: string
+    canvaProject: string | null
+    note: string
+    effectImage: string | null
+    engravingImage: string | null
+    updatedAt: string | null
+  } | null
+  effectDataUrl?: string | null
+  engravingDataUrl?: string | null
+}
 export type SkillRole = 'shipper' | 'meishu' | 'kefu' | 'manager'
 export type SkillSummary = { name: string; title: string; role: SkillRole; description: string }
 export type SkillDetail = SkillSummary & { tools: string[]; instructions: string; panelTrigger?: string }
@@ -249,6 +388,9 @@ export type AgentApi = {
   skills?: { list(): Promise<SkillSummary[]>; read(name: string): Promise<SkillDetail> }
   getShopSettings(envId: string): Promise<ShopSettings>
   setShopSettings(envId: string, patch: Partial<ShopSettings>): Promise<ShopSettings>
+  listShopListings?(envId: string, options?: { refresh?: boolean }): Promise<ShopListingsResult>
+  pickListingExampleImage?(envId: string, payload: { listingId: string; sku?: string | null; kind: 'effect' | 'engraving'; title?: string }): Promise<ListingExampleSaveResult>
+  saveListingExample?(envId: string, payload: ListingExampleSavePayload): Promise<ListingExampleSaveResult>
   shopRoles?: { list(): Promise<RoleInfo[]>; panel(sessionId: string, action: string, payload?: unknown): Promise<unknown> }
   productSheet?: {
     status(): Promise<ProductSheetStatus>
@@ -298,6 +440,32 @@ export type AgentApi = {
   renameSession?(id: string, title: string): Promise<void>
   deleteSession?(id: string): Promise<void>
   rescanClis?(): Promise<unknown>
+  connectors?: {
+    get(refresh?: boolean): Promise<ConnectorsSnapshot>
+    saveCliConfig(payload: { id: string; customPath: string }): Promise<ConnectorsSnapshot>
+    pickCliPath(id: string): Promise<ConnectorsSnapshot>
+    installCli(id: string): Promise<{ ok: boolean; command?: string; message?: string }>
+    loginCli(id: string): Promise<{ ok: boolean; command?: string; message?: string }>
+    openCliDocs(id: string): Promise<{ ok: boolean; url?: string }>
+    saveApiProvider(payload: {
+      id?: string
+      name: string
+      protocol: 'openai' | 'anthropic'
+      baseUrl: string
+      apiKey?: string
+      clearApiKey?: boolean
+      models: string[] | string
+      enabled?: boolean
+      supportsVision?: boolean
+    }): Promise<ConnectorsSnapshot>
+    deleteApiProvider(id: string): Promise<ConnectorsSnapshot>
+    testApiProvider(payload: {
+      id?: string
+      protocol: 'openai' | 'anthropic'
+      baseUrl: string
+      apiKey?: string
+    }): Promise<{ ok: boolean; models: string[]; message: string }>
+  }
   managers?: {
     list(): Promise<Manager[]>
     create(options: { title: string; managedShops: string[] }): Promise<Result>

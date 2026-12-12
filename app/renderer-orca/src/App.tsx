@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
   BookOpen,
+  Bot,
   Box,
   ChevronDown,
   ChevronRight,
@@ -129,6 +130,7 @@ export function App({ api }: { api: AgentApi }) {
   const [managersOpen, setManagersOpen] = useState(true),
     [shopsOpen, setShopsOpen] = useState(true),
     [expanded, setExpanded] = useState<Record<string, boolean>>({}),
+    [taskExpanded, setTaskExpanded] = useState<Record<string, boolean>>({}),
     [roleDialog, setRoleDialog] = useState<RoleDialogTarget>(),
     [query, search] = useState(''),
     [showSkills, setShowSkills] = useState(false),
@@ -172,9 +174,12 @@ export function App({ api }: { api: AgentApi }) {
     hasShop = !!w.shop
   useEffect(() => {
     setMenu('')
-    setTab(w.activeRole?.panel ?? (hasShop ? (api.getOrderStates ? 'orders' : 'files') : 'home'))
+    setTab(prev => {
+      if (w.activeRole?.id === 'kefu' && prev === 'kefu-settings') return prev
+      return w.activeRole?.panel ?? (hasShop ? (api.getOrderStates ? 'orders' : 'files') : 'home')
+    })
     if (w.shop) setExpanded(old => ({ ...old, [w.shop!.envId]: true }))
-  }, [w.selected, w.activeRole?.panel, hasShop])
+  }, [w.selected, w.activeRole?.panel, w.activeRole?.id, hasShop])
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark)
   }, [dark])
@@ -359,7 +364,7 @@ export function App({ api }: { api: AgentApi }) {
                     <div className="nav-rows">
                       {shops.map((s) => {
                         const owner = w.managers.find((m) => m.managedShops.includes(s.envId))
-                        const children = w.sessions.filter(child => child.shop?.envId === s.envId)
+                        const children = w.sessions.filter(child => child.shop?.envId === s.envId && !child.taskParentId)
                         const open = !!expanded[s.envId]
                         const toggle = () => setExpanded(old => ({ ...old, [s.envId]: !old[s.envId] }))
                         return <Fragment key={s.envId}>
@@ -416,15 +421,83 @@ export function App({ api }: { api: AgentApi }) {
                             if (!child) return null
                             const Icon = roleIcons[role.icon], busy = w.sessionBusy(child)
                             const unread = (child.unread || 0) + (w.chatUnread[child.id] || 0)
+                            const taskSubs = (role.id === 'shipper' || role.id === 'kefu')
+                              ? w.sessions.filter(ts => ts.taskParentId === child.id)
+                              : []
+                            const tasksOpen = taskSubs.length > 0 && taskExpanded[child.id] !== false
+                            const isKefuRole = role.id === 'kefu'
                             return <div className="ml-6 border-l border-line pl-1" key={child.id}>
                               <SidebarRow className={`nav-row shop-row ${w.selected === child.id ? 'selected' : ''}`}
                                 target={{ kind: '对话', id: child.id, name: `${label(s)}的${role.name}` }}
                                 enabled={!!api.deleteSession && !busy} removeLabel={`移除${role.name}`} onDelete={() => setRoleDialog({ shop: s, remove: child })}>
+                                {taskSubs.length > 0 && (
+                                  <IconButton
+                                    label={`${tasksOpen ? '折叠' : '展开'}${role.name}的子智能体`}
+                                    aria-expanded={tasksOpen}
+                                    onClick={() => setTaskExpanded(old => ({ ...old, [child.id]: !tasksOpen }))}
+                                  >
+                                    {tasksOpen ? <ChevronDown /> : <ChevronRight />}
+                                  </IconButton>
+                                )}
                                 <span className="shop-icon"><Icon /><i className={`dot ${busy || unread ? 'amber' : 'green'}`} /></span>
                                 <button className="row-body" onClick={() => w.select(child.id)}><strong>{role.name}</strong>
-                                  <small>{busy ? '工作中' : unread ? '有新消息' : '空闲'}</small></button>
+                                  <small>{busy ? '工作中' : taskSubs.length ? `${taskSubs.length} 个${isKefuRole ? '买家会话' : '任务子智能体'}` : unread ? '有新消息' : '空闲'}</small></button>
                                 {unread > 0 && <span className="count" aria-label={`${unread} 条未读`}>{unread}</span>}
                               </SidebarRow>
+                              {tasksOpen && taskSubs.map(ts => {
+                                const tsBusy = w.sessionBusy(ts)
+                                const tsUnread = (ts.unread || 0) + (w.chatUnread[ts.id] || 0)
+                                const meta = ts.taskMeta
+                                const isKefuSub = isKefuRole || meta?.kind === 'kefu-thread'
+                                const st = tsBusy ? 'running' : (meta?.status || 'done')
+                                const dotClass = st === 'failed' ? 'red' : (st === 'running' || st === 'waiting' || st === 'queued' || tsUnread > 0) ? 'amber' : 'green'
+                                const subText = isKefuSub
+                                  ? (tsBusy ? '工作中' : (meta?.statusText || (tsUnread ? '有新消息' : '已保存')))
+                                  : [
+                                      meta?.cliName,
+                                      tsBusy ? '工作中' : (meta?.statusText || (tsUnread ? '有新消息' : '空闲')),
+                                    ].filter(Boolean).join(' · ')
+                                const subKind = isKefuSub ? '买家子智能体' : '任务子智能体'
+                                return (
+                                  <div className="ml-5 border-l border-line pl-1" key={ts.id}>
+                                    <SidebarRow
+                                      className={`nav-row shop-row task-sub-row ${w.selected === ts.id ? 'selected' : ''}`}
+                                      target={{ kind: subKind, id: ts.id, name: ts.title || subKind }}
+                                      enabled={!!api.deleteSession}
+                                      removeLabel={isKefuSub ? '删除会话' : '删除任务'}
+                                      onDelete={setDeleteTarget}
+                                    >
+                                      <span className="shop-icon">
+                                        {isKefuSub ? <MessageSquare /> : <Bot />}
+                                        <i className={`dot ${dotClass}`} />
+                                      </span>
+                                      <button
+                                        className="row-body"
+                                        title={isKefuSub
+                                          ? [ts.title, ...(meta?.tags || [])].filter(Boolean).join(' · ')
+                                          : [ts.title, meta?.listingLabel, meta?.orderIds?.map(id => `#${id}`).join('、')].filter(Boolean).join(' · ')}
+                                        onClick={() => w.select(ts.id)}
+                                      >
+                                        <strong>{ts.title || subKind}</strong>
+                                        <small>{subText}</small>
+                                      </button>
+                                      {tsUnread > 0 && <span className="count" aria-label={`${tsUnread} 条未读`}>{tsUnread}</span>}
+                                      {api.deleteSession && (
+                                        <IconButton
+                                          className="icon-button task-sub-delete"
+                                          label={`删除 ${ts.title || subKind}`}
+                                          onClick={(e) => {
+                                            e.stopPropagation()
+                                            setDeleteTarget({ kind: subKind, id: ts.id, name: ts.title || subKind })
+                                          }}
+                                        >
+                                          <Trash2 />
+                                        </IconButton>
+                                      )}
+                                    </SidebarRow>
+                                  </div>
+                                )
+                              })}
                             </div>
                           })}
                           {open && !children.length && <button className="panel-row ml-6" onClick={() => setRoleDialog({ shop: s })}><Plus />添加子智能体</button>}
@@ -505,6 +578,12 @@ export function App({ api }: { api: AgentApi }) {
               {title}
             </strong>
             {w.activeRole && <><ChevronRight /><strong>{w.activeRole.name}</strong></>}
+            {w.active?.taskParentId && (
+              <>
+                <ChevronRight />
+                <strong>{w.active.title || '任务子智能体'}</strong>
+              </>
+            )}
             <span className="busy-indicator">
               <i className={`dot ${w.working ? 'amber' : 'green'}`} />
               {w.working ? '工作中' : '空闲'}
@@ -528,11 +607,12 @@ export function App({ api }: { api: AgentApi }) {
                   {w.active && (
                     <button disabled={w.manager ? !api.managers?.remove : !api.deleteSession} onClick={() => {
                       setMenu('')
-                      if (w.shop && w.activeRole) setRoleDialog({ shop: w.shop, remove: w.active })
+                      if (w.active?.taskParentId) setDeleteTarget({ kind: '任务子智能体', id: w.selected, name: w.active.title || '任务子智能体' })
+                      else if (w.shop && w.activeRole) setRoleDialog({ shop: w.shop, remove: w.active })
                       else setDeleteTarget({ kind: w.manager ? '管家' : '对话', id: w.selected, name: title })
                     }}>
                       <Trash2 />
-                      {w.activeRole ? `移除${w.activeRole.name}` : `删除${w.manager ? '管家' : '对话'}`}
+                      {w.active?.taskParentId ? '删除任务子智能体' : w.activeRole ? `移除${w.activeRole.name}` : `删除${w.manager ? '管家' : '对话'}`}
                     </button>
                   )}
                 </Popover>

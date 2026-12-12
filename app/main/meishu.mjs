@@ -49,8 +49,9 @@ import {
   regenerateDesignAiMockupSlots,
 } from '../../lib/meishu-ai-image.mjs';
 
+import defaultThemesConfig from './meishu-themes.json' with { type: 'json' };
+
 const DESIGNS_VERSION = 1;
-const THEMES_FILE_PATH = new URL('./meishu-themes.json', import.meta.url);
 const MOCKUP_PREP_TTL_MS = 30 * 60 * 1000;
 const MOCKUP_PREP_MAX = 50;
 const MOCKUP_JOB_FINISHED_TTL_MS = 30 * 60 * 1000;
@@ -113,8 +114,7 @@ function nextHolidayOccurrence(holiday, refDate) {
 
 export function loadDesignThemes({ now } = {}) {
   if (!cachedThemesConfig) {
-    const raw = JSON.parse(fs.readFileSync(THEMES_FILE_PATH, 'utf8'));
-    cachedThemesConfig = raw;
+    cachedThemesConfig = defaultThemesConfig;
   }
   const ref = now instanceof Date ? now : (typeof now === 'function' ? now() : nowDate());
   const upcomingHolidays = [];

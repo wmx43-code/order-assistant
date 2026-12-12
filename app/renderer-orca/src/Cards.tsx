@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { ArrowUpRight, Bot, Trash2 } from 'lucide-react'
 import type { ChatLine, Workbench } from './useWorkbench'
 import type { Session } from './api'
 import './renderers.js'
@@ -161,6 +162,109 @@ export function BatchChecks({ text, timestamp }: { text: string; timestamp?: str
     },
   )
 }
+type DispatchedTask = {
+  sessionId: string
+  title: string
+  workerLabel: string
+  cliName: string
+  scope: string
+  orderIds: string[]
+  waveIndex?: number
+}
+
+function TaskDispatchCard({
+  tasks,
+  totalOrders,
+  w,
+}: {
+  tasks: DispatchedTask[]
+  totalOrders: number
+  w: Workbench
+}) {
+  const [deleting, setDeleting] = useState<string>('')
+  async function deleteTask(sessionId: string) {
+    if (!w.api.deleteSession || deleting) return
+    setDeleting(sessionId)
+    try {
+      await w.api.deleteSession(sessionId)
+      await w.refresh()
+    } catch (e) {
+      w.report(e)
+    } finally {
+      setDeleting('')
+    }
+  }
+  return (
+    <section className="task-dispatch-card" aria-label="已分配的任务子智能体">
+      <header className="task-dispatch-head">
+        <Bot aria-hidden="true" />
+        <strong>已开启 {tasks.length} 个独立任务子智能体</strong>
+        <span>共 {totalOrders} 单 · 各自独立对话与操作</span>
+      </header>
+      <div className="task-dispatch-list">
+        {tasks.map((task) => {
+          const live = w.sessions.find((s) => s.id === task.sessionId)
+          const busy = live ? w.sessionBusy(live) : false
+          const status = busy ? 'running' : (live?.taskMeta?.status || (live ? 'done' : 'removed'))
+          const statusText = !live
+            ? '已删除'
+            : busy
+              ? '工作中'
+              : (live.taskMeta?.statusText || '空闲')
+          const dotClass =
+            status === 'failed'
+              ? 'red'
+              : status === 'running' || status === 'waiting' || status === 'queued'
+                ? 'amber'
+                : status === 'removed'
+                  ? 'muted'
+                  : 'green'
+          return (
+            <div key={task.sessionId} className="task-dispatch-row">
+              <div className="task-dispatch-info">
+                <div className="task-dispatch-top">
+                  <i className={`dot ${dotClass}`} />
+                  <strong className="task-dispatch-title">{task.title}</strong>
+                  <span className="order-fold-worker">
+                    {task.workerLabel} · {task.cliName}
+                  </span>
+                  <span className={`task-dispatch-status status-${status}`}>{statusText}</span>
+                </div>
+                <div className="task-dispatch-sub">
+                  {task.scope} · {task.orderIds.map((id) => `#${id}`).join('、')}
+                </div>
+              </div>
+              <div className="task-dispatch-actions">
+                <button
+                  type="button"
+                  className="order-inline-btn primary"
+                  disabled={!live}
+                  onClick={() => live && w.select(live.id)}
+                >
+                  进入对话
+                  <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+                {live && w.api.deleteSession && (
+                  <button
+                    type="button"
+                    className="order-inline-btn danger"
+                    title="删除该任务子智能体"
+                    disabled={deleting === live.id}
+                    onClick={() => void deleteTask(live.id)}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    删除
+                  </button>
+                )}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
 export function RichCard({
   row,
   w,
@@ -178,7 +282,11 @@ export function RichCard({
   const toggles = useRef<Record<string, unknown>>({})
   const data = record(row.work?.data),
     check = record(data.preShip)
+  const isTaskDispatch =
+    (row.work?.name === 'task_dispatch' || data.kind === 'task-dispatch') &&
+    Array.isArray(data.tasks)
   useEffect(() => {
+    if (isTaskDispatch) return
     const { renderPermissionCard, renderToolCard } = window.OrderAssistant.ToolRenderers
     function relative(raw: string) {
       const { w } = actions.current
@@ -244,7 +352,16 @@ export function RichCard({
       if ('userToggled' in part && part.userToggled)
         toggles.current = { userToggled: true, expanded: 'expanded' in part && part.expanded }
     }
-  }, [row, w.shop?.envId])
+  }, [row, w.shop?.envId, isTaskDispatch])
+  if (isTaskDispatch) {
+    return (
+      <TaskDispatchCard
+        tasks={data.tasks as DispatchedTask[]}
+        totalOrders={Number(data.totalOrders || 0)}
+        w={w}
+      />
+    )
+  }
   const timestamp =
     data.snapshotFetchedAt ||
     (data.source === 'shop-cache' && data.fetchedAt) ||

@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { invokeCli, startCli, stopCli } from './cli-process.mjs';
 import { acpArgs, sessionModels, withAcpSession, withEffortOptions } from './acp.mjs';
 import { effortOptions } from './effort.mjs';
+import { apiProvidersAsClis, readConnectorsConfig } from './connectors.mjs';
 
 // The installed TUI and its launcher may have different names. Keep model IDs independent of install paths.
 const candidates = [
@@ -36,7 +37,43 @@ function searchDirs() {
         }
       } catch {}
     }
-  } else dirs.push(...extraDirs,'/opt/homebrew/bin','/usr/local/bin','/Applications/Antigravity.app/Contents/Resources/app/bin');
+  } else {
+    dirs.push(
+      ...extraDirs,
+      '/opt/homebrew/bin',
+      '/opt/homebrew/sbin',
+      '/usr/local/bin',
+      path.join(home, '.npm-global', 'bin'),
+      path.join(home, '.volta', 'bin'),
+      path.join(home, '.bun', 'bin'),
+      path.join(home, '.fnm', 'current', 'bin'),
+      path.join(home, 'Library', 'pnpm'),
+      '/Applications/Antigravity.app/Contents/Resources/app/bin',
+    );
+    // macOS GUI 应用默认不继承 nvm / fnm 的 shell PATH，补充最新已安装 Node 版本的 bin 目录。
+    try {
+      const nvmDir = path.join(home, '.nvm', 'versions', 'node');
+      const versions = fs.readdirSync(nvmDir, { withFileTypes: true })
+        .filter(e => e.isDirectory())
+        .map(e => e.name)
+        .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
+      for (const v of versions.slice(0, 3)) dirs.push(path.join(nvmDir, v, 'bin'));
+    } catch {}
+    // macOS Claude Desktop 内置 claude-code 可执行文件目录
+    try {
+      const claudeRoot = path.join(home, 'Library', 'Application Support', 'Claude', 'claude-code');
+      const versions = fs.readdirSync(claudeRoot, { withFileTypes: true })
+        .filter(e => e.isDirectory())
+        .map(e => path.join(claudeRoot, e.name))
+        .sort((a, b) => path.basename(b).localeCompare(path.basename(a), 'en', { numeric: true }));
+      for (const ver of versions.slice(0, 3)) {
+        dirs.push(ver);
+        for (const sub of fs.readdirSync(ver, { withFileTypes: true }).filter(e => e.isDirectory())) {
+          dirs.push(path.join(ver, sub.name));
+        }
+      }
+    } catch {}
+  }
   return [...new Set(dirs.map(p => p.replace(/^"|"$/g,'')).filter(p => path.isAbsolute(p)))];
 }
 function locate(dirs, commands) {
@@ -203,10 +240,17 @@ export function detectClis(refresh=false) {
   if (!refresh && cached && Date.now()-cached.at<300000) return Promise.resolve(cached.clis);
   pending=(async()=>{
     const dirs=searchDirs();
-    const entries=candidates.map(([id,name,...commands])=>[[id,name],locate(dirs,commands.length ? commands : [id])]);
+    const { cliOverrides } = readConnectorsConfig();
+    const entries=candidates.map(([id,name,...commands])=>{
+      const custom=cliOverrides?.[id]?.customPath;
+      const found=(custom && path.isAbsolute(custom) && fs.statSync(custom,{throwIfNoEntry:false})?.isFile())
+        ? custom
+        : locate(dirs,commands.length ? commands : [id]);
+      return [[id,name],found];
+    });
     const agy=entries.find(([[id]])=>id==='antigravity');
     const explicit=process.env.AGY_PATH;
-    if (explicit && path.isAbsolute(explicit) && fs.statSync(explicit,{throwIfNoEntry:false})?.isFile()) agy[1]=explicit;
+    if (!agy[1] && explicit && path.isAbsolute(explicit) && fs.statSync(explicit,{throwIfNoEntry:false})?.isFile()) agy[1]=explicit;
     if (!agy[1]) {
       const local=process.env.LOCALAPPDATA;
       const extra=[path.join(os.homedir(),'.gemini','bin')];
@@ -222,7 +266,8 @@ export function detectClis(refresh=false) {
       const id=/grok/i.test(version)?'grok':/cursor/i.test(version)?'cursor-agent':null;
       if(id) entries.find(([[key]])=>key===id)[1] ||= agent;
     }
-    const clis=await Promise.all(entries.filter(([[id],bin])=>bin || id==='antigravity').map(([entry,bin])=>inspect(entry,bin)));
+    const detected=await Promise.all(entries.filter(([[id],bin])=>bin || id==='antigravity').map(([entry,bin])=>inspect(entry,bin)));
+    const clis=[...detected, ...apiProvidersAsClis()];
     cached={at:Date.now(),clis}; return clis;
   })().finally(()=>{pending=null;});
   return pending;

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { acceptableZh, acceptModelDraft, cachedTranslate, composeReply, createKefuRuntime, draftFromModelText, invokeDraft, invokeModel, liveDeps, messageLanguage, modelChoice, POLL_MS, replyPrompt, REPLY_STYLES, tools, translationFromModelText } from './kefu.mjs';
+import { acceptableZh, acceptModelDraft, cachedTranslate, composeReply, createKefuRuntime, draftFromModelText, invokeDraft, invokeModel, liveDeps, messageLanguage, modelChoice, personaFromModelText, POLL_MS, replyPrompt, REPLY_STYLES, tools, translationFromModelText } from './kefu.mjs';
+import { cleanHtmlBreaks, extractBuyerOrdersFromShopCache } from './kefu-threads.mjs';
+import { cacheFilePath } from '../shops/cache.mjs';
 import { translationKey } from '../../lib/etsy-messages.mjs';
 import { documentTime, resolveBidiTab } from '../../lib/bidi.mjs';
 
@@ -1035,4 +1037,306 @@ test('模型若答成另一种语言就不用，同语言才换上，而且只�
   assert.deepEqual(draftFromModelText('{"draft":"Hi, Jane!\\n\\nStudio","draftZh":"Jane，你好！Studio"}'), {
     draft: 'Hi, Jane!\n\nStudio', draftZh: 'Jane，你好！Studio',
   });
+});
+
+test('客服子智能体按买家名创建，永久导入完整记录与翻译，新消息自动落盘并带完整上下文生成建议回复', async t => {
+  const prevDir = process.env.ORDER_ASSISTANT_SHOPS_DIR;
+  const dir = mkdtempSync(path.join(tmpdir(), 'kefu-thread-sub-'));
+  process.env.ORDER_ASSISTANT_SHOPS_DIR = dir;
+  t.after(() => {
+    if (prevDir === undefined) delete process.env.ORDER_ASSISTANT_SHOPS_DIR;
+    else process.env.ORDER_ASSISTANT_SHOPS_DIR = prevDir;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const parent = { id: 'kefu-parent-1', shop: { envId: 'env-demo-kefu', name: 'Studio' }, shopRole: 'kefu', modelId: 'codex:gpt-5', history: [] };
+  const allSessions = [parent];
+  const handlers = new Map();
+  const events = [];
+  let threadReads = 0;
+  let draftInputs = [];
+  let remoteMessages = [
+    { id: 'm1', from: 'shop', text: 'Here is your proof photo.', at: 1733890000000, timeLabel: '2:10 AM', dateLabel: 'Fri, Dec 11' },
+    { id: 'm2', from: 'buyer', text: 'Fantastic! Approves. Please proceed.', at: 1733892600000, timeLabel: '2:54 AM', dateLabel: 'Fri, Dec 11' },
+  ];
+
+  const runtime = createKefuRuntime({
+    handle(name, fn) { handlers.set(name, fn); },
+    sessions: () => allSessions,
+    createChildSession(parentSession, opts) {
+      const child = {
+        id: `child-${allSessions.length}`,
+        taskParentId: parentSession.id,
+        shop: parentSession.shop,
+        shopRole: 'kefu',
+        modelId: parentSession.modelId,
+        title: opts.title,
+        taskMeta: opts.taskMeta,
+        history: [],
+      };
+      allSessions.push(child);
+      return child;
+    },
+    saveSession() {},
+    emitSessionEvent(sid, payload) { events.push({ sid, payload }); },
+    notify(sid, data, unread) { events.push({ sid, notify: true, data, unread }); },
+  }, {
+    rehearsal: () => false,
+    styleFile: path.join(dir, 'styles.json'),
+    readShop: async () => ({
+      chats: [{
+        conversationId: '88812345',
+        buyerName: 'Amy',
+        preview: remoteMessages.at(-1).text,
+        updatedAt: remoteMessages.at(-1).at,
+        unread: true,
+        tags: ['Delivered', 'Help request'],
+        messages: remoteMessages,
+      }],
+    }),
+    readThread: async () => {
+      threadReads += 1;
+      return { buyerName: 'Amy', messages: remoteMessages };
+    },
+    translate: async texts => {
+      const map = new Map();
+      for (const text of texts) {
+        if (text.includes('proof')) map.set(translationKey(text), '这是您的效果图。');
+        else if (text.includes('Fantastic')) map.set(translationKey(text), '太棒了！确认通过，请继续制作。');
+        else if (text.includes('tracking')) map.set(translationKey(text), '能把物流单号发我吗？');
+        else map.set(translationKey(text), `译文：${text}`);
+      }
+      return map;
+    },
+    draftReply: async input => {
+      draftInputs.push(input);
+      return {
+        draft: `Hi Amy, thank you for confirming! We will proceed right away.\n\nStudio`,
+        draftZh: '你好 Amy，谢谢确认！我们马上安排制作。Studio',
+      };
+    },
+    deliver: async ({ text }) => {
+      const sent = { id: 'm4', from: 'shop', text, at: 1733900000000, timeLabel: '4:00 AM', dateLabel: 'Fri, Dec 11' };
+      remoteMessages = [...remoteMessages, sent];
+      return { submitted: true, thread: { messages: remoteMessages } };
+    },
+  });
+
+  // 1) 打开完整界面：创建以买家名命名的子智能体，导入全部记录 + 翻译并生成建议回复
+  const opened = await handlers.get('openThread')({
+    session: parent,
+    payload: { conversationId: '88812345', buyerName: 'Amy', tags: ['Delivered'] },
+  });
+  assert.equal(threadReads, 1);
+  assert.equal(allSessions.length, 2);
+  const child = allSessions[1];
+  assert.equal(child.title, 'Amy');
+  assert.equal(child.taskParentId, parent.id);
+  assert.equal(child.history.length, 2);
+  assert.equal(child.history[0].role, 'user'); // 卖家（我）在右侧
+  assert.equal(child.history[0].kefuMessage.zh, '这是您的效果图。');
+  assert.equal(child.history[1].role, 'assistant'); // 买家在左侧
+  assert.equal(child.history[1].kefuMessage.zh, '太棒了！确认通过，请继续制作。');
+  assert.ok(opened.card?.draft.includes('Hi Amy'));
+  assert.equal(draftInputs.at(-1).history?.length, 2);
+
+  // 2) 再次点击打开完整界面：复用原本地永久记录，不重复创建子智能体，也不必重抓 ADS
+  const reopened = await handlers.get('openThread')({
+    session: parent,
+    payload: { conversationId: '88812345', buyerName: 'Amy' },
+  });
+  assert.equal(reopened.sessionId, child.id);
+  assert.equal(allSessions.length, 2);
+  assert.equal(threadReads, 1);
+
+  // 3) ADS 收到该买家新消息 -> 刷新时自动追加到 Amy 子智能体并生成新建议回复
+  remoteMessages = [
+    ...remoteMessages,
+    { id: 'm3', from: 'buyer', text: 'Could you share the tracking number?', at: 1733896000000, timeLabel: '3:30 AM', dateLabel: 'Fri, Dec 11' },
+  ];
+  await runtime.refresh(parent);
+  assert.equal(child.history.length, 3);
+  assert.equal(child.history[2].role, 'assistant');
+  assert.equal(child.history[2].kefuMessage.zh, '能把物流单号发我吗？');
+  assert.equal(child.taskMeta.statusText, '有新消息');
+  assert.equal(draftInputs.at(-1).history?.length, 3);
+
+  // 4) 点击同意并发送 -> 确认回复后永久追加到右侧（user）记录
+  const stateBefore = handlers.get('threadState')({ session: parent, callerSession: child, payload: { conversationId: '88812345' } });
+  const sentRes = await handlers.get('agree')({
+    session: parent,
+    payload: { conversationId: '88812345', messageId: stateBefore.card.messageId, text: 'Hi Amy, here is your tracking update.', agreed: true },
+  });
+  assert.equal(sentRes.confirmed, true);
+  assert.equal(child.history.length, 4);
+  assert.equal(child.history[3].role, 'user');
+  assert.equal(child.taskMeta.statusText, '已回复');
+});
+
+test('客服买家记忆：自动整合订单定制要求与国家、Etsy 喜好、人像侧写和客服规则，并带入 AI 生成回复', async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'kefu-memory-'));
+  const prevCache = process.env.ORDER_ASSISTANT_SHOPS_DIR;
+  process.env.ORDER_ASSISTANT_SHOPS_DIR = dir;
+  t.after(() => {
+    if (prevCache === undefined) delete process.env.ORDER_ASSISTANT_SHOPS_DIR;
+    else process.env.ORDER_ASSISTANT_SHOPS_DIR = prevCache;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // 写入本地店铺订单缓存（含国家、定制要求与 Etsy 登录名）
+  writeFileSync(cacheFilePath(), JSON.stringify({
+    version: 1,
+    shops: {
+      'env-mem-1': {
+        envId: 'env-mem-1',
+        name: 'DemoKitchen',
+        orders: [{
+          orderId: '4299001122',
+          orderedShort: 'Dec 11',
+          status: '未发货',
+          total: '$38.50',
+          buyer: { name: 'Joan Smith', id: 'demo_buyer01', conversation: '/conversations/with/demo_buyer01' },
+          address: { name: 'Joan Smith', city: 'Munich', state: 'BY', country: 'Germany' },
+          shipping: { method: 'Standard', tracking: 'YT2500112233' },
+          note: 'Christmas gift please',
+          items: [{
+            title: 'Personalized Wooden Whisk',
+            sku: 'TKWHISK-01',
+            quantity: 1,
+            personalization: 'Font 3, Oma',
+            props: [{ label: 'Color', value: 'Beechwood' }],
+          }],
+        }],
+      },
+    },
+  }));
+
+  const extracted = extractBuyerOrdersFromShopCache('env-mem-1', { buyerName: 'Joan' });
+  assert.equal(extracted.orders.length, 1);
+  assert.equal(extracted.orders[0].country, 'Germany');
+  assert.equal(extracted.orders[0].items[0].personalization, 'Font 3, Oma');
+  assert.equal(extracted.inferredLogin, 'demo_buyer01');
+  assert.equal(cleanHtmlBreaks('Hello<br /><br />Need help'), 'Hello\n\nNeed help');
+
+  const handlers = new Map();
+  const parent = { id: 'kefu-mem', shop: { envId: 'env-mem-1', shopName: 'DemoKitchen' }, shopRole: 'kefu', modelId: 'codex:gpt-5.4' };
+  const allSessions = [parent];
+  const draftInputs = [];
+  let favCalls = 0;
+  let personaCalls = 0;
+
+  createKefuRuntime({
+    handle(name, fn) { handlers.set(name, fn); },
+    sessions: () => allSessions,
+    createChildSession(parentSession, opts) {
+      const child = {
+        id: `child-mem-${allSessions.length}`,
+        taskParentId: parentSession.id,
+        shop: parentSession.shop,
+        shopRole: 'kefu',
+        modelId: parentSession.modelId,
+        title: opts.title,
+        taskMeta: opts.taskMeta,
+        history: [],
+      };
+      allSessions.push(child);
+      return child;
+    },
+    saveSession() {},
+    emitSessionEvent() {},
+    notify() {},
+  }, {
+    rehearsal: () => false,
+    styleFile: path.join(dir, 'styles.json'),
+    readThread: async () => ({
+      buyerName: 'Joan',
+      buyerLogin: 'demo_buyer01',
+      profileUrl: 'https://www.etsy.com/people/demo_buyer01',
+      messages: [
+        { id: 'jm1', from: 'buyer', text: 'Hallo,<br />kann es vor Weihnachten ankommen?', at: 1733890000000 },
+      ],
+    }),
+    readFavorites: async ({ profileInput }) => {
+      favCalls += 1;
+      assert.match(profileInput, /demo_buyer01/);
+      return {
+        status: 'ready',
+        profileUrl: 'https://www.etsy.com/people/demo_buyer01',
+        items: ['Handmade Wooden Spoon', 'Christmas Baking Apron'],
+        shops: ['WoodCraftDE'],
+        summary: '公开收藏了 2 件商品',
+      };
+    },
+    profilePersona: async ({ orders, favorites }) => {
+      personaCalls += 1;
+      assert.equal(orders[0].country, 'Germany');
+      assert.equal(favorites.items.length, 2);
+      return {
+        language: '德语',
+        traits: '客气直接，注重节前送达时效',
+        concerns: '担心圣诞节前无法收到',
+        preferences: '偏爱木质手工厨具与圣诞烘焙礼品',
+        advice: '用德语明确说明物流现状，不承诺具体送达日期',
+        summary: '德国买家，购买木质打蛋器作圣诞礼物，高度关注节前物流时效。',
+      };
+    },
+    translate: async texts => new Map(texts.map(t => [translationKey(t), '你好，圣诞节前能送到吗？'])),
+    draftReply: async input => {
+      draftInputs.push(input);
+      return {
+        draft: 'Hallo Joan, ich prüfe den Versandstatus Ihrer Bestellung.\n\nDemoKitchen',
+        draftZh: '你好 Joan，我会核对您订单的发货进度。DemoKitchen',
+      };
+    },
+  });
+
+  // 先保存本店客服设置
+  const savedCfg = handlers.get('saveSettings')({
+    session: parent,
+    payload: { replyStyle: 'formal', customRules: '定制单不承诺具体送达日，可提供物流单号追踪。' },
+  });
+  assert.equal(savedCfg.replyStyle, 'formal');
+  assert.match(savedCfg.customRules, /不承诺具体送达日/);
+
+  // 打开 Joan 子智能体 -> 自动汇聚订单、喜好、人像侧写并带入 AI 生成回复
+  const opened = await handlers.get('openThread')({
+    session: parent,
+    payload: { conversationId: '99123456', buyerName: 'Joan' },
+  });
+  assert.equal(favCalls, 1);
+  assert.equal(personaCalls, 1);
+  assert.equal(opened.thread.messages[0].text, 'Hallo,\nkann es vor Weihnachten ankommen?');
+  assert.equal(opened.thread.memory.orders[0].country, 'Germany');
+  assert.equal(opened.thread.memory.orders[0].items[0].personalization, 'Font 3, Oma');
+  assert.equal(opened.thread.memory.favorites.items[0], 'Handmade Wooden Spoon');
+  assert.match(opened.thread.memory.persona.summary, /德国买家/);
+
+  // 验证 draftReply 收到的 buyerMemory 包含订单、定制、国家、画像侧写、喜好与店铺规则
+  const lastDraftInput = draftInputs.at(-1);
+  assert.match(lastDraftInput.buyerMemory, /Germany/);
+  assert.match(lastDraftInput.buyerMemory, /Font 3, Oma/);
+  assert.match(lastDraftInput.buyerMemory, /德国买家/);
+  assert.match(lastDraftInput.buyerMemory, /Handmade Wooden Spoon/);
+  assert.match(lastDraftInput.buyerMemory, /不承诺具体送达日/);
+
+  // 验证 replyPrompt 会把 buyerMemory 写入 system prompt
+  const promptText = replyPrompt({ style: 'formal', buyerName: 'Joan', shopName: 'DemoKitchen', buyerMemory: lastDraftInput.buyerMemory });
+  assert.match(promptText, /Handmade Wooden Spoon/);
+  assert.match(promptText, /Font 3, Oma/);
+
+  // 保存店主备注并在 settingsState 中可查
+  const afterNote = handlers.get('saveBuyerNote')({
+    session: parent,
+    payload: { conversationId: '99123456', customNote: '老客户，可优先加急打包' },
+  });
+  assert.equal(afterNote.threads.length, 1);
+  assert.equal(afterNote.threads[0].memory.customNote, '老客户，可优先加急打包');
+  assert.equal(personaFromModelText('{"summary":"测试画像","traits":"温和"}').summary, '测试画像');
+
+  // 确认右侧栏过滤了已打开子智能体的 AI 回复卡，并存在「客服设置」面板标签
+  const panelSrc = readFileSync(new URL('../renderer-orca/src/KefuPanel.tsx', import.meta.url), 'utf8');
+  const panelsSrc = readFileSync(new URL('../renderer-orca/src/Panels.tsx', import.meta.url), 'utf8');
+  assert.match(panelSrc, /!openedSubByConv\.has/);
+  assert.match(panelsSrc, /kefu-settings/);
+  assert.match(panelsSrc, /客服设置/);
 });

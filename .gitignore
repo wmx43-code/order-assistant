@@ -24,6 +24,7 @@ cache/
 !*.env.example
 config.json
 config.local.*
+connectors.json
 settings.local.*
 .envrc
 .npmrc

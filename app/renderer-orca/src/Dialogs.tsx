@@ -16,15 +16,17 @@ export type DialogKind =
   | 'settings'
   | 'rename'
 
-export type DeleteTarget = { kind: '管家' | '店铺' | '对话'; id: string; name: string }
+export type DeleteTarget = { kind: '管家' | '店铺' | '对话' | '任务子智能体' | '买家子智能体'; id: string; name: string }
 
 function Dialog({
   title,
   close,
+  wide,
   children,
 }: {
   title: string
   close: () => void
+  wide?: boolean
   children: ReactNode
 }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -36,7 +38,7 @@ function Dialog({
   return (
     <dialog
       ref={ref}
-      className="dialog"
+      className={wide ? 'dialog dialog-wide' : 'dialog'}
       onCancel={(e) => {
         e.preventDefault()
         close()
@@ -61,15 +63,22 @@ export function DeleteDialog({ target, w, close }: { target: DeleteTarget; w: Wo
     管家: '将删除这位管家的对话记录、事项和自动化。名下店铺将保留，并变为未分配。',
     店铺: '将移除本地店铺列表中的记录、订单快照和店铺对话，并解除管家分配。店小秘、Etsy 和 ADS 中的数据均会保留，以后可重新检测并导入。',
     对话: '将删除这段对话及其全部消息记录。',
+    任务子智能体: '将删除这个任务子智能体及其对话记录，不会影响店铺发货员和其他任务。',
+    买家子智能体: '将移除这个买家子智能体会话窗口，不会影响店铺客服；已导入本地的完整聊天归档和翻译会继续保留，随时可重新打开。',
   }
   async function confirm() {
     if (busy || !remove) return
     setBusy(true)
     setError('')
+    const fallbackParentId =
+      (kind === '任务子智能体' || kind === '买家子智能体') && w.selected === id
+        ? w.sessions.find((s) => s.id === id)?.taskParentId || undefined
+        : undefined
     try {
       assertSuccess(await remove(id))
       close()
-      void w.refresh().catch(w.report)
+      await w.refresh().catch(w.report)
+      if (fallbackParentId) w.select(fallbackParentId)
     } catch (e) {
       setError(errorText(e))
       setBusy(false)
@@ -120,6 +129,21 @@ export function EditDialog({
     [dir, setDir] = useState(w.settings.workspaceDir || ''),
     [allow, setAllow] = useState((w.settings.permissions?.allow || []).join('\n')),
     [deny, setDeny] = useState((w.settings.permissions?.deny || []).join('\n'))
+  const availableCliIds = (w.status.clis || []).filter((c) => c.available && c.id).map((c) => c.id as string)
+  const [allowedClis, setAllowedClis] = useState<string[]>(() =>
+    Array.isArray(w.settings.allowedClis) && w.settings.allowedClis.length
+      ? w.settings.allowedClis
+      : availableCliIds,
+  )
+  const [cliTouched, setCliTouched] = useState(false)
+  useEffect(() => {
+    if (!settings || cliTouched) return
+    if (Array.isArray(w.settings.allowedClis) && w.settings.allowedClis.length) {
+      setAllowedClis(w.settings.allowedClis)
+    } else if (availableCliIds.length) {
+      setAllowedClis(availableCliIds)
+    }
+  }, [settings, w.settings.allowedClis, w.status.clis, cliTouched])
   const [update, setUpdate] = useState<UpdateStatus | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
   useEffect(() => {
@@ -179,10 +203,21 @@ export function EditDialog({
             .split('\n')
             .map((x) => x.trim())
             .filter(Boolean)
+        const selectedAvailable = allowedClis.filter((id) => availableCliIds.includes(id))
+        if (availableCliIds.length > 0 && selectedAvailable.length === 0) {
+          throw Error('请至少勾选 1 个可用的 CLI')
+        }
+        const nextAllowedClis =
+          !cliTouched && !w.settings.allowedClis
+            ? null
+            : selectedAvailable.length === availableCliIds.length && allowedClis.length === availableCliIds.length
+              ? null
+              : allowedClis
         w.setSettings(
           await w.api.saveSettings({
             maxSteps: max,
             workspaceDir: dir,
+            allowedClis: nextAllowedClis,
             permissions: {
               mode,
               allow: lines(allow),
@@ -203,6 +238,7 @@ export function EditDialog({
   return (
     <Dialog
       title={titles[kind]}
+      wide={settings}
       close={() => {
         if (!loading) close()
       }}
@@ -333,28 +369,63 @@ export function EditDialog({
                 <option value="acceptEdits">接受工作区文件编辑</option>
               </select>
             </label>
-            <details>
-              <summary>已检测到的 CLI</summary>
-              {w.status.clis?.map((c, i) => (
-                <p key={i}>
-                  {c.name || c.label} · {c.available ? '可用' : c.reason || '不可用'}
-                  {c.path && <small>{c.path}</small>}
-                </p>
-              ))}
-              {w.api.rescanClis && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void w.api
-                      .rescanClis?.()
-                      .then(() => Promise.all([w.refreshModels(), w.refreshStatus()]))
-                      .catch(w.report)
-                  }
-                >
-                  重新检测 CLI
-                </button>
-              )}
-            </details>
+            <fieldset>
+              <legend>允许并行调用的 CLI</legend>
+              <p><small>批量处理时仅会调度下方勾选的可用 CLI（单批最多并行 5 单）；未勾选的 CLI 不会被自动调用。</small></p>
+              {!w.status.clis?.length && <p><small>尚未检测到本机 CLI</small></p>}
+              {w.status.clis?.map((c, i) => {
+                const cid = c.id || c.name || String(i)
+                const checked = allowedClis.includes(cid)
+                return (
+                  <label className="check-row" key={cid}>
+                    <input
+                      type="checkbox"
+                      disabled={!c.available || !c.id}
+                      checked={Boolean(c.available && checked)}
+                      onChange={(e) => {
+                        if (!c.id) return
+                        setCliTouched(true)
+                        setAllowedClis((old) =>
+                          e.target.checked
+                            ? [...new Set([...old, c.id as string])]
+                            : old.filter((id) => id !== c.id),
+                        )
+                      }}
+                    />
+                    <span>
+                      {c.name || c.label || cid} · {c.available ? '可用' : c.reason || '不可用'}
+                      {c.path && <small>{c.path}</small>}
+                    </span>
+                  </label>
+                )
+              })}
+              <div className="actions">
+                {availableCliIds.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCliTouched(true)
+                      setAllowedClis(availableCliIds)
+                    }}
+                  >
+                    全选可用
+                  </button>
+                )}
+                {w.api.rescanClis && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void w.api
+                        .rescanClis?.()
+                        .then(() => Promise.all([w.refreshModels(), w.refreshStatus()]))
+                        .catch(w.report)
+                    }
+                  >
+                    重新检测 CLI
+                  </button>
+                )}
+              </div>
+            </fieldset>
             <label>
               允许规则（每行一条）
               <textarea value={allow} onChange={(e) => setAllow(e.target.value)} />

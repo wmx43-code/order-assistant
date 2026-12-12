@@ -59,6 +59,7 @@ function orderGroups(list: OrderList) {
   }
   for (const [name, n] of reported) if (n && !buckets.has(name)) buckets.set(name, [])
   return Array.from(buckets, ([name, orders]) => ({ name, orders, reported: reported.get(name) }))
+    .filter((g) => g.name !== '已交运')
 }
 function detailAction(detail: OrderDetail): OrderAction | undefined {
   const live = (detail.packages || []).filter(
@@ -639,7 +640,7 @@ export function Orders({ w }: { w: Workbench }) {
               </Group>
             )
           })}
-          {query && !list.orders.some((r) => String(r.orderId).includes(query)) && (
+          {query && !groups.some((g) => g.orders.some((r) => String(r.orderId).includes(query))) && (
             <p>没有匹配的订单</p>
           )}
         </>

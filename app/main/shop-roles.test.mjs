@@ -100,3 +100,34 @@ test('角色面板按会话分派、消息只推送到本角色，未读数可�
   assert.deepEqual(events,[[kefu.id,{type:'shop-role-update',data:{kind:'message'},unread:2}]]);
   assert.equal(sessionBinding(kefu).unread,2);
 });
+
+test('发货员下的任务子智能体独立持久保存，删除任务不影响发货员本体', t => {
+  const dir = fixture(t), store = openStore(dir);
+  const shipper = store.createSession({shop, shopRole:'shipper', modelId:'codex:gpt-5'});
+  const task1 = store.createTaskSession({
+    parentSession: shipper,
+    modelId: 'codex:gpt-5',
+    title: '#10001 等 2 单',
+    taskMeta: { workerLabel: '子助理 1', cliName: 'Codex', orderIds: ['10001', '10002'], status: 'running' },
+  });
+  const task2 = store.createTaskSession({
+    parentSession: shipper,
+    modelId: 'claude:sonnet',
+    title: '#10003',
+    taskMeta: { workerLabel: '子助理 2', cliName: 'Claude Code', orderIds: ['10003'], status: 'waiting' },
+  });
+  assert.notEqual(task1.id, shipper.id);
+  assert.notEqual(task1.id, task2.id);
+  assert.equal(task1.taskParentId, shipper.id);
+  assert.equal(sessionBinding(task1).taskParentId, shipper.id);
+  assert.equal(sessionBinding(task1).taskMeta?.cliName, 'Codex');
+  // 再次请求主发货员仍返回主发货员，不会被任务子智能体覆盖
+  assert.equal(store.createSession({shop, shopRole:'shipper'}).id, shipper.id);
+  // 删除一个任务子智能体不会把主发货员标记为已移除
+  store.removeRole(task1.id);
+  const reopened = openStore(dir);
+  assert.equal(reopened.sessions.has(task1.id), false);
+  assert.equal(reopened.sessions.has(task2.id), true);
+  assert.equal(reopened.sessions.has(shipper.id), true);
+  assert.equal(reopened.createSession({shop, shopRole:'shipper'}).id, shipper.id);
+});

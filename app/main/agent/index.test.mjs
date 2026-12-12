@@ -57,6 +57,22 @@ test('出图审美自检按顺序提供两张实际图片，并将模型限制�
   assert.deepEqual(result,{pass:false,issue:'字与图案间距稍大',adjustment:{gapScale:.9}});
 });
 
+test('出图审美自检在配置了 Listing 产出图范例时附带第 3 张范例图与商家说明',async t=>{
+  const {reviewCanvaArtwork,workspaceDir}=await fixture(t,'artwork-visual-review-ref');
+  const make=async width=>'data:image/png;base64,'+(await sharp(samplePng).resize(width,8).png().toBuffer()).toString('base64');
+  globalThis.agentChatModel=async({messages,attachmentInput,event})=>{
+    assert.match(messages[0].content,/第 3 张图是商家为该 Listing 配置的标准效果图范例/);
+    assert.match(messages[0].content,/木柄右侧居中/);
+    const images=await attachmentInput.blocks();
+    assert.deepEqual(images.map(image=>image.mimeType),['image/jpeg','image/jpeg','image/jpeg']);
+    assert.deepEqual(await Promise.all(images.map(async image=>(await sharp(Buffer.from(image.data,'base64')).metadata()).width)),[12,24,36]);
+    event({type:'text-delta',text:'{"pass":true}'});
+  };
+  const previews={effect:await make(12),engraving:await make(24),referenceEffect:await make(36),referenceNote:'木柄右侧居中',round:0,adjustment:{}};
+  const result=await reviewCanvaArtwork({cli:{id:'test'},model:'local',settings:{},cwd:workspaceDir},previews,new AbortController().signal);
+  assert.deepEqual(result,{pass:true});
+});
+
 test('未完成的出图和审核流程保留，发货员普通问题直接走对话，无需访问店小秘', async t => {
   const {chat} = await fixture(t,'pending');
   globalThis.agentChatModel = ({messages,tools}) => ({text:messages.at(-1).content,tools});

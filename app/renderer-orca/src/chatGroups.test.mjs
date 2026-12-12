@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict'
+import { after, before, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { createServer } from 'vite'
+
+let vite, groupChatTurns
+before(async () => {
+  vite = await createServer({
+    root: fileURLToPath(new URL('../', import.meta.url)),
+    configFile: false,
+    server: { middlewareMode: true, watch: null, ws: false },
+  })
+  const mod = await vite.ssrLoadModule('/src/chatGroups.ts')
+  groupChatTurns = mod.groupChatTurns
+})
+after(() => vite?.close())
+
+test('批量出图按订单拆分为一单一个折叠框，共享图册与 Canva 预览归入对应订单', () => {
+  const messages = [
+    { id: 'u1', role: 'user', text: '开始批量出图，订单 9000100001、9000100002、9000100003。' },
+    { id: 't1', role: 'tool', work: { id: 't1', name: 'load_skill', args: { name: 'shipper-artwork' }, ok: true } },
+    {
+      id: 'a1',
+      role: 'assistant',
+      text: [
+        '已通过店小秘实时列表核实订单归属。Etsy 本地快照时间：2026-12-11T14:02:14.411Z。',
+        '#9000100001 正在生成预览（第 1 件）。',
+        'Etsy 商品 8800000001《Demo Scoop》\n- #9000100001：DEMO-SKU-1 1 件，Font 1、Design 1，刻字“Alice”',
+      ].join('\n\n'),
+    },
+    {
+      id: 't2',
+      role: 'tool',
+      work: {
+        id: 't2',
+        name: 'browser_screenshot',
+        ok: true,
+        data: { kind: 'screenshot', title: 'DEMO-SKU-1 · Etsy 商品图册', url: 'https://www.etsy.com/listing/8800000001' },
+      },
+    },
+    {
+      id: 't3',
+      role: 'tool',
+      work: {
+        id: 't3',
+        name: 'browser_screenshot',
+        ok: true,
+        data: { kind: 'screenshot', title: 'Canva · 9000100001 · 实物效果图' },
+      },
+    },
+    {
+      id: 't4',
+      role: 'tool',
+      work: {
+        id: 't4',
+        name: 'browser_screenshot',
+        ok: true,
+        data: { kind: 'screenshot', title: 'Canva · 9000100001 · 刻字稿' },
+      },
+    },
+    {
+      id: 'a2',
+      role: 'assistant',
+      text: [
+        '#9000100002 DEMO-SKU-2 刻字待确认。候选：Font 1、Design 1。请带单号回复。',
+        '#9000100003 失败：制作并核对两页预览失败（第 1 件）：第 1 页的文字、图案或产品图层未匹配',
+        '失败 1 单（#9000100003 制作并核对两页预览失败（第 1 件）：第 1 页的文字、图案或产品图层未匹配）。',
+        '已出图 1 单（#9000100001）。这些样品是否通过并保存 JPG？',
+      ].join('\n\n'),
+    },
+    {
+      id: 't5',
+      role: 'tool',
+      work: { id: 't5', name: 'etsy_listing_verification', ok: true, data: { kind: 'etsy-listing-verification' } },
+    },
+  ]
+
+  const turns = groupChatTurns(messages, false)
+  assert.equal(turns.length, 1)
+  const turn = turns[0]
+  assert.equal(turn.kind, 'turn')
+  assert.equal(turn.mode, 'orders')
+  assert.equal(turn.prep.length, 2) // load_skill + 核实订单归属
+  assert.deepEqual(
+    turn.orders.map((o) => [o.orderId, o.sku, o.status, o.previewCount]),
+    [
+      ['9000100001', 'DEMO-SKU-1', 'ready', 2],
+      ['9000100002', 'DEMO-SKU-2', 'waiting', 0],
+      ['9000100003', undefined, 'failed', 0],
+    ],
+  )
+  // 互动验证卡片保持在外部
+  assert.equal(turn.interactive.length, 1)
+  assert.equal(turn.interactive[0].id, 't5')
+  // 冗余的失败重复汇总被收起，保留最终确认问题
+  assert.equal(turn.summary.length, 1)
+  assert.match(turn.summary[0].text, /这些样品是否通过并保存 JPG/)
+  assert.doesNotMatch(turn.summary[0].text, /失败 1 单/)
+})
+
+test('进行中的批量任务展示实时处理状态，普通一问一答不套折叠框', () => {
+  const turns = groupChatTurns(
+    [
+      { id: 'u0', role: 'user', text: '你好' },
+      { id: 'a0', role: 'assistant', text: '你好，有什么可以帮你的？' },
+      { id: 'u1', role: 'user', text: '开始批量出图，订单 9000100001。' },
+      { id: 'a1', role: 'assistant', text: '#9000100001 正在新建 20 × 20 cm 画布。' },
+    ],
+    true,
+  )
+  assert.equal(turns.length, 2)
+  assert.equal(turns[0].mode, 'plain')
+  assert.equal(turns[1].mode, 'orders')
+  assert.equal(turns[1].orders[0].status, 'running')
+  assert.match(turns[1].orders[0].statusText, /正在新建 20 × 20 cm 画布/)
+})
+
+test('非订单的多步骤工具调用归拢到处理过程折叠框，最终答复留在外面', () => {
+  const turns = groupChatTurns(
+    [
+      { id: 'u1', role: 'user', text: '帮我查下桌面有哪些文件' },
+      { id: 't1', role: 'tool', work: { id: 't1', name: 'list_files', ok: true } },
+      { id: 'a1', role: 'assistant', text: '先查看一下目录结构…' },
+      { id: 't2', role: 'tool', work: { id: 't2', name: 'read_file', ok: true } },
+      { id: 'a2', role: 'assistant', text: '桌面上共有 3 个文档。' },
+    ],
+    false,
+  )
+  assert.equal(turns.length, 1)
+  assert.equal(turns[0].mode, 'activity')
+  assert.equal(turns[0].activityItems.length, 3)
+  assert.equal(turns[0].summary.length, 1)
+  assert.equal(turns[0].summary[0].text, '桌面上共有 3 个文档。')
+})

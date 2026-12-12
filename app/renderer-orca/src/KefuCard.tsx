@@ -56,12 +56,13 @@ function cardLabel(status: string) {
 }
 
 export function KefuCard({
-  card, rehearsal, busy, drafting, onAgree, onRedraft, onDismiss,
+  card, rehearsal, busy, drafting, compact = false, onAgree, onRedraft, onDismiss,
 }: {
   card: KefuReplyCard
   rehearsal?: boolean
   busy: boolean
   drafting: boolean
+  compact?: boolean
   onAgree: (text: string) => void
   onRedraft: (style?: ReplyStyle) => void
   onDismiss: () => void
@@ -81,13 +82,13 @@ export function KefuCard({
   return <section className="review-card" aria-label={`${card.buyerName} 的待回复消息`}>
     <header className="review-heading"><MessageSquareReply /><div>
       <h3>{card.buyerName}</h3>
-      <small>{cardLabel(card.status)}</small>
+      <small>{compact ? `AI 建议回复 · ${cardLabel(card.status)}` : cardLabel(card.status)}</small>
     </div></header>
-    {image ? <img alt="买家消息截图" src={image} style={{ width: '100%', maxHeight: 220, objectFit: 'contain', objectPosition: 'top', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--sidebar)' }} />
-      : <p className="empty-small">暂无截图</p>}
-    <p><small>买家原文</small>{card.original}</p>
-    <p><small>中文翻译</small>{card.translation || (card.translationState === 'failed' ? '翻译失败' : '翻译中')}</p>
-    {card.translationState === 'failed' && <p className="order-warning">没能译成中文，请对照原文。</p>}
+    {!compact && (image ? <img alt="买家消息截图" src={image} style={{ width: '100%', maxHeight: 220, objectFit: 'contain', objectPosition: 'top', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--sidebar)' }} />
+      : <p className="empty-small">暂无截图</p>)}
+    {!compact && <p><small>买家原文</small>{card.original}</p>}
+    {!compact && <p><small>中文翻译</small>{card.translation || (card.translationState === 'failed' ? '翻译失败' : '翻译中')}</p>}
+    {!compact && card.translationState === 'failed' && <p className="order-warning">没能译成中文，请对照原文。</p>}
     <small>语言风格</small>
     <div role="group" aria-label="语言风格" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
       {REPLY_STYLES.map(item => <button key={item.id} type="button" className={style === item.id ? 'primary' : 'secondary'}

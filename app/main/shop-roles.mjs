@@ -87,6 +87,23 @@ export function rolePanelMethods(store, emit) {
     role.registerIpc?.({
       handle(name, fn) { actions.set(name, fn); },
       sessions: () => [...store.sessions.values()].filter(s => s.shop && s.shopRole === role.id),
+      createChildSession(parentSession, opts = {}) {
+        const created = store.createTaskSession({
+          parentSession,
+          shopRole: role.id,
+          modelId: opts.modelId || parentSession.modelId,
+          title: opts.title,
+          taskMeta: opts.taskMeta,
+        });
+        emit(null, { type: 'sessions-changed' });
+        return created;
+      },
+      saveSession(session) {
+        store.save(session);
+      },
+      emitSessionEvent(sessionId, payload) {
+        emit(sessionId, payload);
+      },
       notify(sessionId, data = {}, unread) {
         const session = store.sessions.get(sessionId);
         if (!session?.shop || session.shopRole !== role.id) return;
@@ -101,7 +118,8 @@ export function rolePanelMethods(store, emit) {
       const session = store.get(sessionId);
       const action = handlers.get(session.shopRole)?.get(name);
       if (!session.shop || !action) throw Error('当前子智能体未提供此操作');
-      const run = () => action({session, shop:session.shop, payload});
+      const parentSession = session.taskParentId ? store.sessions.get(session.taskParentId) || session : session;
+      const run = () => action({session: parentSession, callerSession: session, shop: session.shop, payload});
       const skill = panelSkills[session.shopRole]?.[name];
       return skill ? runPanelSkill(session,skill,emit,run) : run();
     },

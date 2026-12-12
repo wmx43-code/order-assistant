@@ -497,3 +497,370 @@ test('演练申请不算已申请，真实成功才记完成', async t => {
   assert.deepEqual(globalThis.batchShipCalls, ['99', '99']);
   assert.ok(texts.some(text => text.includes('#99：店小秘已接受运单号申请。')));
 });
+
+test('批量出图按同 listing 分给同一个子助理 CLI，不同 listing 多 CLI 并行且单批最多 5 单', async t => {
+  t.after(() => { delete globalThis.batchPrepare; delete globalThis.batchListings; delete globalThis.batchStep; });
+  const listingByOrder = {
+    '50001': '4558458033',
+    '50002': '4558458033', // 同 listing -> 必须与 50001 同一个子助理 CLI
+    '50003': '4596614120',
+    '50004': '8800000002',
+    '50005': '4596619999',
+    '50006': '4600001111', // 第 6 单 -> 进入第 2 批
+    '50007': '4600002222',
+  };
+  const assignedCli = {};
+  let activeCount = 0;
+  let peakActive = 0;
+  globalThis.batchPrepare = async (order, options) => {
+    activeCount += 1;
+    peakActive = Math.max(peakActive, activeCount);
+    assignedCli[order.orderId] = options?.worker?.cliId;
+    await new Promise(r => setTimeout(r, 15));
+    order.items = [{ listingId: listingByOrder[order.orderId], sku: 'SKU', pieces: 1, font: 1, design: 1, text: 'Hi', defaults: [] }];
+    order.stage = 'source';
+    activeCount -= 1;
+  };
+  globalThis.batchListings = order => new Map([[listingByOrder[order.orderId], { title: 'Item', dataUrl: 'data:image/jpeg;base64,AA==' }]]);
+  globalThis.batchStep = async flow => {
+    if (flow.stage === 'source') { flow.stage = 'listingApproval'; return { data: {}, summary: {} }; }
+    if (flow.stage === 'listingApproval') { flow.stage = 'exampleApproval'; flow.example = { canvaFont: 1, canvaDesign: 1 }; return { data: {}, summary: {} }; }
+    flow.stage = 'sample';
+    flow.proofs[flow.index] = { sampleLayout: { verified: true, version: shopArtworkLayoutVersion } };
+    return { data: { title: `Canva · ${flow.orderId} · 实物效果图`, dataUrl: 'data:image/jpeg;base64,AA==' }, extraCaptures: [], summary: { item: flow.items[flow.index], font: 'F', design: 'D' } };
+  };
+  const cliPool = [
+    { cli: { id: 'claude', name: 'Claude Code' }, cliId: 'claude', cliName: 'Claude Code', model: 'sonnet', imageCapable: true },
+    { cli: { id: 'codex', name: 'Codex' }, cliId: 'codex', cliName: 'Codex', model: 'gpt-5', imageCapable: true },
+    { cli: { id: 'antigravity', name: 'Antigravity CLI' }, cliId: 'antigravity', cliName: 'Antigravity CLI', model: 'gemini', imageCapable: true },
+  ];
+  const batch = shipBatch(Object.keys(listingByOrder));
+  const events = [];
+  await runOrderBatch({
+    batch,
+    history: [{ role: 'user', id: 'u1', text: '开始批量出图' }],
+    workspace: 'workspace',
+    signal: new AbortController().signal,
+    event: e => events.push(e),
+    match: async () => {},
+    interpretReview: async () => ({ actions: [] }),
+    cliPool,
+    inspectListings: async order => { order.listingIds = [listingByOrder[order.orderId]]; return order.listingIds; },
+  });
+  assert.equal(batch.stage, 'samples');
+  assert.ok(batch.orders.every(o => o.status === 'ready'));
+  // 同 listing 的 50001 和 50002 分配给同一个 CLI
+  assert.equal(assignedCli['50001'], assignedCli['50002']);
+  // 不同 listing 并发使用多个不同 CLI
+  assert.notEqual(assignedCli['50001'], assignedCli['50003']);
+  assert.ok(peakActive >= 2 && peakActive <= 5, `期望并发在 2..5 之间，实际 ${peakActive}`);
+  const text = events.filter(e => e.type === 'text-delta').map(e => e.text).join('');
+  assert.match(text, /发货员已完成同店铺链接与同图分队（共 7 单，单批最多 5 单并行，分 2 批执行）/);
+  assert.match(text, /#50001 已分配给子助理 1（Claude Code · 同 Listing 4558458033 · 2 单）/);
+  assert.match(text, /#50003 已分配给子助理 2（Codex · Listing 4596614120）/);
+});
+
+test('批量出图在同店铺不同 listing 但店铺图片一致时归入同一子助理队伍', async t => {
+  t.after(() => { delete globalThis.batchPrepare; delete globalThis.batchListings; delete globalThis.batchStep; });
+  const metaByOrder = {
+    '60001': { listingId: '810001', shop: 'DemoShop', img: 'https://i.etsystatic.com/99999/r/il/aaa111/123456789/il_75x75.123456789_abcd.jpg' },
+    '60002': { listingId: '810002', shop: 'DemoShop', img: 'https://i.etsystatic.com/99999/r/il/aaa111/123456789/il_fullxfull.123456789_abcd.jpg' },
+    '60003': { listingId: '810003', shop: 'DemoShop', img: 'https://i.etsystatic.com/99999/r/il/bbb222/987654321/il_75x75.987654321_efgh.jpg' },
+  };
+  const assignedCli = {};
+  globalThis.batchPrepare = async (order, options) => {
+    assignedCli[order.orderId] = options?.worker?.cliId;
+    const m = metaByOrder[order.orderId];
+    order.shopName = m.shop;
+    order.items = [{ listingId: m.listingId, sku: 'SKU', pieces: 1, font: 1, design: 1, text: 'Hi', defaults: [], image: m.img }];
+    order.stage = 'source';
+  };
+  globalThis.batchListings = order => new Map([[metaByOrder[order.orderId].listingId, { title: 'Item', dataUrl: 'data:image/jpeg;base64,AA==' }]]);
+  globalThis.batchStep = async flow => {
+    if (flow.stage === 'source') { flow.stage = 'listingApproval'; return { data: {}, summary: {} }; }
+    if (flow.stage === 'listingApproval') { flow.stage = 'exampleApproval'; flow.example = { canvaFont: 1, canvaDesign: 1 }; return { data: {}, summary: {} }; }
+    flow.stage = 'sample';
+    flow.proofs[flow.index] = { sampleLayout: { verified: true, version: shopArtworkLayoutVersion } };
+    return { data: { title: `Canva · ${flow.orderId} · 实物效果图`, dataUrl: 'data:image/jpeg;base64,AA==' }, extraCaptures: [], summary: { item: flow.items[flow.index], font: 'F', design: 'D' } };
+  };
+  const cliPool = [
+    { cli: { id: 'claude', name: 'Claude Code' }, cliId: 'claude', cliName: 'Claude Code', model: 'sonnet', imageCapable: true },
+    { cli: { id: 'codex', name: 'Codex' }, cliId: 'codex', cliName: 'Codex', model: 'gpt-5', imageCapable: true },
+  ];
+  const batch = shipBatch(Object.keys(metaByOrder));
+  const events = [];
+  await runOrderBatch({
+    batch,
+    history: [{ role: 'user', id: 'u1', text: '开始批量出图' }],
+    workspace: 'workspace',
+    signal: new AbortController().signal,
+    event: e => events.push(e),
+    match: async () => {},
+    interpretReview: async () => ({ actions: [] }),
+    cliPool,
+    inspectListings: async order => {
+      const m = metaByOrder[order.orderId];
+      order.listingShopKey = m.shop;
+      order.listingShopLabel = m.shop;
+      order.listingIds = [m.listingId];
+      order.listingImageKeys = [m.img];
+      return order.listingIds;
+    },
+  });
+  assert.equal(batch.stage, 'samples');
+  assert.equal(assignedCli['60001'], assignedCli['60002']);
+  assert.notEqual(assignedCli['60001'], assignedCli['60003']);
+  const text = events.filter(e => e.type === 'text-delta').map(e => e.text).join('');
+  assert.match(text, /DemoShop · 同店铺同图链接（810001 \/ 810002）/);
+});
+
+test('任务子智能体 soloWorker 模式只能自己执行，不再二次分队或转派给其他子助理', async t => {
+  t.after(() => { delete globalThis.batchPrepare; delete globalThis.batchListings; delete globalThis.batchStep; });
+  const receivedWorkers = [];
+  let inspectCalled = false;
+  globalThis.batchPrepare = async (order, options) => {
+    receivedWorkers.push(options?.worker ?? null);
+    order.shopName = 'DemoShop';
+    order.items = [{ listingId: '810001', sku: 'SKU', pieces: 1, font: 1, design: 1, text: 'Hi', defaults: [] }];
+    order.stage = 'source';
+  };
+  globalThis.batchListings = () => new Map([['810001', { title: 'Item', dataUrl: 'data:image/jpeg;base64,AA==' }]]);
+  globalThis.batchStep = async flow => {
+    if (flow.stage === 'source') { flow.stage = 'listingApproval'; return { data: {}, summary: {} }; }
+    if (flow.stage === 'listingApproval') { flow.stage = 'exampleApproval'; flow.example = { canvaFont: 1, canvaDesign: 1 }; return { data: {}, summary: {} }; }
+    flow.stage = 'sample';
+    flow.proofs[flow.index] = { sampleLayout: { verified: true, version: shopArtworkLayoutVersion } };
+    return { data: { title: `Canva · ${flow.orderId} · 实物效果图`, dataUrl: 'data:image/jpeg;base64,AA==' }, extraCaptures: [], summary: { item: flow.items[flow.index], font: 'F', design: 'D' } };
+  };
+  const batch = shipBatch(['70001', '70002']);
+  const events = [];
+  await runOrderBatch({
+    batch,
+    history: [{ role: 'user', id: 'u1', text: '开始批量出图' }],
+    workspace: 'workspace',
+    signal: new AbortController().signal,
+    event: e => events.push(e),
+    match: async () => {},
+    interpretReview: async () => ({ actions: [] }),
+    cliPool: [{ cli: { id: 'codex', name: 'Codex' }, cliId: 'codex', cliName: 'Codex', model: 'gpt-5', imageCapable: true }],
+    inspectListings: async () => { inspectCalled = true; return []; },
+    soloWorker: true,
+  });
+  assert.equal(inspectCalled, false);
+  assert.deepEqual(receivedWorkers, [null, null]);
+  assert.equal(batch.stage, 'samples');
+  const text = events.filter(e => e.type === 'text-delta').map(e => e.text).join('');
+  assert.doesNotMatch(text, /已分配给子助理|已完成同店铺链接与同图分队/);
+});
+
+test('出图前检查本地文件夹：材料齐全直接进入申请前核对，缺件仅补做缺少项', async t => {
+  t.after(() => { delete globalThis.batchPrepare; delete globalThis.batchListings; delete globalThis.batchStep; delete globalThis.batchPreflight; });
+  const { inspectLocalOrderArtwork } = await import('./order-actions.mjs');
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const root = mkdtempSync(path.join(os.tmpdir(), 'local-art-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
+
+  // 1) 单件材料齐全
+  const dirComplete = path.join(root, 'DemoShop', '80001');
+  mkdirSync(dirComplete, { recursive: true });
+  writeFileSync(path.join(dirComplete, '80001-效果图.jpg'), fakeJpeg);
+  writeFileSync(path.join(dirComplete, '80001-刻字稿.jpg'), fakeJpeg);
+  const checkComplete = await inspectLocalOrderArtwork({ orderId: '80001', displayShopName: 'DemoShop', items: [{ sku: 'A' }] }, root);
+  assert.equal(checkComplete.complete, true);
+  assert.deepEqual(checkComplete.missingItemIndices, []);
+  assert.equal(checkComplete.existingNames.length, 2);
+
+  // 2) 两件订单第 1 件齐全，第 2 件缺失
+  const dirPartial = path.join(root, 'DemoShop', '80002');
+  mkdirSync(dirPartial, { recursive: true });
+  writeFileSync(path.join(dirPartial, '80002-1-效果图.jpg'), fakeJpeg);
+  writeFileSync(path.join(dirPartial, '80002-1-刻字稿.jpg'), fakeJpeg);
+  writeFileSync(path.join(dirPartial, '80002-2-效果图.jpg'), Buffer.from('corrupt'));
+  const checkPartial = await inspectLocalOrderArtwork({ orderId: '80002', displayShopName: 'DemoShop', items: [{ sku: 'A' }, { sku: 'B' }] }, root);
+  assert.equal(checkPartial.complete, false);
+  assert.deepEqual(checkPartial.completeItemIndices, [0]);
+  assert.deepEqual(checkPartial.missingItemIndices, [1]);
+  assert.deepEqual(checkPartial.missingFiles, ['80002-2-效果图.jpg', '80002-2-刻字稿.jpg']);
+
+  // 3) 批次流：80001 齐全直接进 preflight，80002 仅渲染第 2 件
+  const rendered = [];
+  const preflighted = [];
+  globalThis.batchPrepare = async order => {
+    order.displayShopName = 'DemoShop';
+    if (order.orderId === '80001') {
+      order.items = [{ listingId: '9001', sku: 'A', pieces: 1, font: 1, design: 1, text: 'One', defaults: [] }];
+      order.localComplete = true;
+      order.files = ['DemoShop/80001/80001-效果图.jpg', 'DemoShop/80001/80001-刻字稿.jpg'];
+      order.stage = 'final';
+    } else {
+      order.items = [
+        { listingId: '9001', sku: 'A', pieces: 1, font: 1, design: 1, text: 'One', defaults: [] },
+        { listingId: '9002', sku: 'B', pieces: 1, font: 2, design: 2, text: 'Two', defaults: [] },
+      ];
+      order.localCompleteIndices = [0];
+      order.files = ['DemoShop/80002/80002-1-效果图.jpg', 'DemoShop/80002/80002-1-刻字稿.jpg'];
+      order.stage = 'source';
+    }
+  };
+  globalThis.batchListings = () => new Map([['9002', { title: 'B', dataUrl: 'data:image/jpeg;base64,AA==' }]]);
+  globalThis.batchStep = async flow => {
+    rendered.push(`${flow.orderId}:${flow.index}:${flow.stage}`);
+    if (flow.stage === 'source') { flow.stage = 'listingApproval'; return { data: {}, summary: {} }; }
+    if (flow.stage === 'listingApproval') { flow.stage = 'exampleApproval'; flow.example = { canvaFont: 2, canvaDesign: 2 }; return { data: {}, summary: {} }; }
+    flow.stage = 'sample';
+    flow.proofs[flow.index] = { sampleLayout: { verified: true, version: shopArtworkLayoutVersion } };
+    return { data: { title: `Canva · ${flow.orderId} · 第 ${flow.index + 1} 件 · 实物效果图`, dataUrl: 'data:image/jpeg;base64,AA==' }, extraCaptures: [], summary: { item: flow.items[flow.index], font: 'F', design: 'D' } };
+  };
+  globalThis.batchPreflight = async order => {
+    preflighted.push(order.orderId);
+    order.preShip = { text: `#${order.orderId} 核对通过`, readable: true };
+    order.logisticsLabel = 'US 渠道';
+    return { stage: 'final' };
+  };
+  const batch = shipBatch(['80001', '80002']);
+  const events = [];
+  await runOrderBatch({
+    batch,
+    history: [{ role: 'user', id: 'u1', text: '开始批量出图' }],
+    workspace: root,
+    signal: new AbortController().signal,
+    event: e => events.push(e),
+    match: async () => {},
+    interpretReview: async () => ({ actions: [] }),
+    soloWorker: true,
+  });
+  assert.deepEqual(preflighted, ['80001']);
+  assert.equal(batch.orders[0].status, 'saved');
+  assert.equal(batch.orders[1].status, 'ready');
+  assert.ok(rendered.every(entry => entry.startsWith('80002:1:')));
+  assert.equal(batch.stage, 'samples');
+  const firstTurnText = events.filter(e => e.type === 'text-delta').map(e => e.text).join('');
+  assert.match(firstTurnText, /#80001 核对通过/);
+  assert.match(firstTurnText, /#80001 物流：US 渠道/);
+});
+
+test('混合批次支持直接重试失败单，且不阻塞已就绪订单直接申请运单号', async t => {
+  t.after(() => { delete globalThis.batchPrepare; delete globalThis.batchListings; delete globalThis.batchStep; delete globalThis.batchPreflight; delete globalThis.batchShipCalls; delete globalThis.batchShipResult; });
+  globalThis.batchShipCalls = [];
+  globalThis.batchShipResult = { summary: { message: '店小秘已接受运单号申请。' } };
+  const batch = shipBatch(['90001', '90002']);
+  batch.stage = 'final';
+  batch.orders[0].status = 'saved';
+  batch.orders[0].stage = 'final';
+  batch.orders[0].shipmentPrepared = true;
+  batch.orders[0].preShip = { text: '#90001 申请前核对（ADS vs 店小秘）', readable: true };
+  batch.orders[0].logisticsLabel = 'US 渠道';
+  batch.orders[1].status = 'failed';
+  batch.orders[1].stage = 'sample';
+  batch.orders[1].error = 'Canva 第 3 页：无法设置单页范围';
+
+  globalThis.batchPrepare = async order => {
+    order.displayShopName = 'DemoShop';
+    order.items = [{ listingId: '9555', sku: 'SKU', pieces: 1, font: 1, design: 1, text: 'Hi', defaults: [] }];
+    order.stage = 'source';
+  };
+  globalThis.batchListings = () => new Map([['9555', { title: 'Item', dataUrl: 'data:image/jpeg;base64,AA==' }]]);
+  globalThis.batchStep = async flow => {
+    if (flow.stage === 'source') { flow.stage = 'listingApproval'; return { data: {}, summary: {} }; }
+    if (flow.stage === 'listingApproval') { flow.stage = 'exampleApproval'; flow.example = { canvaFont: 1, canvaDesign: 1 }; return { data: {}, summary: {} }; }
+    flow.stage = 'sample';
+    flow.proofs[flow.index] = { sampleLayout: { verified: true, version: shopArtworkLayoutVersion } };
+    return { data: { title: `Canva · ${flow.orderId} · 实物效果图`, dataUrl: 'data:image/jpeg;base64,AA==' }, extraCaptures: [], summary: { item: flow.items[flow.index], font: 'F', design: 'D' } };
+  };
+
+  // 1) 在 final 阶段直接重试失败单 #90002，不影响已就绪的 #90001
+  const events1 = [];
+  await runOrderBatch({
+    batch,
+    history: [{ role: 'user', id: 'u-retry', text: '#90002 重新出图' }],
+    workspace: 'workspace',
+    signal: new AbortController().signal,
+    event: e => events1.push(e),
+    match: async () => {},
+    interpretReview: async () => ({ actions: [] }),
+    soloWorker: true,
+  });
+  assert.equal(batch.orders[0].status, 'saved');
+  assert.equal(batch.orders[1].status, 'ready');
+  assert.equal(batch.stage, 'samples');
+
+  // 2) 在 samples 阶段可直接为已就绪的 #90001 申请运单号，#90002 仍保留在 samples
+  const events2 = [];
+  await runOrderBatch({
+    batch,
+    history: [{ role: 'user', id: 'u-retry', text: '#90002 重新出图' }, { role: 'user', id: 'u-ship', text: '#90001 申请运单号' }],
+    workspace: 'workspace',
+    signal: new AbortController().signal,
+    event: e => events2.push(e),
+    match: async () => {},
+    interpretReview: async () => ({ actions: [] }),
+    soloWorker: true,
+  });
+  assert.deepEqual(globalThis.batchShipCalls, ['90001']);
+  assert.equal(batch.orders[0].status, 'done');
+  assert.equal(batch.orders[1].status, 'ready');
+  assert.equal(batch.stage, 'samples');
+
+  // 3) 即使 batch.stage 处于 final，单独保存仍为 ready 的 #90002 也能正常保存 JPG，不会落空
+  batch.stage = 'final';
+  globalThis.batchPreflight = async order => {
+    order.preShip = { text: `#${order.orderId} 核对通过`, readable: true };
+    order.logisticsLabel = 'US 渠道';
+    return { stage: 'final' };
+  };
+  const events3 = [];
+  await runOrderBatch({
+    batch,
+    history: [{ role: 'user', id: 'u-save-90002', text: '#90002 同意保存 JPG' }],
+    workspace: 'workspace',
+    signal: new AbortController().signal,
+    event: e => events3.push(e),
+    match: async () => {},
+    interpretReview: async () => ({ actions: [] }),
+    soloWorker: true,
+  });
+  assert.equal(batch.orders[1].status, 'saved');
+  assert.equal(batch.stage, 'final');
+});
+
+test('订单文件夹命名为「订单号-仓库物品名×数量」，并兼容查找新旧命名目录', async t => {
+  const { orderArtworkFolderName, orderArtworkPath } = await import('../main/workspace.mjs');
+  const { inspectLocalOrderArtwork } = await import('./order-actions.mjs');
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+
+  assert.equal(
+    orderArtworkFolderName('8000012345', [{ warehouseName: '示例木质四件套', quantity: 1 }]),
+    '8000012345-示例木质四件套×1',
+  );
+  assert.equal(
+    orderArtworkFolderName('8000012345', [
+      { warehouseName: '示例勺/DEMO:ITEM', quantity: 1 },
+      { warehouseName: '示例勺/DEMO:ITEM', quantity: 2 },
+      { warehouseName: '示例刀', quantity: 1 },
+    ]),
+    '8000012345-示例勺 DEMO ITEM×3+示例刀×1',
+  );
+  assert.equal(orderArtworkFolderName('8000012345', []), '8000012345');
+
+  const root = mkdtempSync(path.join(os.tmpdir(), 'order-folder-name-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const folderName = orderArtworkFolderName('8000012345', [{ warehouseName: '示例木质四件套', quantity: 1 }]);
+  const { directory, relative } = await orderArtworkPath(root, 'DemoShop', '8000012345', folderName);
+  assert.equal(path.basename(directory), '8000012345-示例木质四件套×1');
+  assert.equal(relative, path.join('DemoShop', '8000012345-示例木质四件套×1'));
+
+  // 即使不传 orderFolderName，inspectLocalOrderArtwork 也能通过订单号前缀找到新命名目录
+  const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
+  writeFileSync(path.join(directory, '8000012345-效果图.jpg'), fakeJpeg);
+  writeFileSync(path.join(directory, '8000012345-刻字稿.jpg'), fakeJpeg);
+  const found = await inspectLocalOrderArtwork({ orderId: '8000012345', displayShopName: 'DemoShop', items: [{ sku: 'DEMO-SET-4' }] }, root);
+  assert.equal(found.complete, true);
+  assert.equal(found.relative, path.join('DemoShop', '8000012345-示例木质四件套×1'));
+
+  await assert.rejects(orderArtworkPath(root, 'DemoShop', '8000012345', '9999999999-evil'), /订单文件夹名无效/);
+});

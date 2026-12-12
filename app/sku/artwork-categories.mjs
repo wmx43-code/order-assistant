@@ -2,18 +2,18 @@ import { readFile } from 'node:fs/promises';
 import { artworkItems } from '../../lib/order-artwork.mjs';
 import { loadProductSheet, normalizeLookup, salesNameAliases } from './product-sheet.mjs';
 import { crystalNeedsFinish, normalizeCrystalFinish, requestedCrystalFinish } from './crystal-finishes.mjs';
+import defaultRulesData from './artwork-category-rules.json' with { type: 'json' };
 
 export const artworkCategories = Object.freeze({ engraving: '雕刻', 'crystal-label': '水晶标' });
 export const artworkRulesFilename = 'artwork-category-rules.json';
-const defaultRulesFile = new URL(artworkRulesFilename, import.meta.url);
 let userRulesFile;
 
 export function setArtworkRulesFile(file) {
   userRulesFile = file;
 }
 
-function parseRules(json) {
-  const { rules } = JSON.parse(json);
+function validateRulesData(data) {
+  const { rules } = data ?? {};
   if (!Array.isArray(rules)) throw Error('rules 必须是数组');
   for (const rule of rules) {
     if (!rule || !Object.hasOwn(artworkCategories, rule.category) ||
@@ -27,8 +27,12 @@ function parseRules(json) {
   return rules;
 }
 
+function parseRules(json) {
+  return validateRulesData(JSON.parse(json));
+}
+
 export async function loadArtworkCatalog() {
-  const defaults = parseRules(await readFile(defaultRulesFile, 'utf8'));
+  const defaults = validateRulesData(defaultRulesData);
   let overrides = [];
   if (userRulesFile) {
     try { overrides = parseRules(await readFile(userRulesFile, 'utf8')); }

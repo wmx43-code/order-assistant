@@ -33,14 +33,60 @@ export function workspacePath(root, relative = '') {
   return real;
 }
 
-export async function orderArtworkPath(root, shopName, orderId) {
+const INVALID_SEGMENT_CHARS = /[\x00-\x1f<>:"/\\|?*]+/g;
+const RESERVED_SEGMENT_NAME = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i;
+
+function cleanOrderItemLabel(value) {
+  let text = String(value ?? '').normalize('NFKC').replace(INVALID_SEGMENT_CHARS, ' ').replace(/\s+/g, ' ').trim();
+  text = text.replace(/[. ]+$/g, '');
+  if (text.length > 36) text = text.slice(0, 36).replace(/[. ]+$/g, '');
+  return text;
+}
+
+export function orderArtworkFolderName(orderId, items = []) {
+  if (!/^\d{5,30}$/.test(String(orderId || ''))) throw Error('订单号无效');
+  const id = String(orderId);
+  const aggregated = [];
+  const byKey = new Map();
+  for (const item of Array.isArray(items) ? items : []) {
+    const label = cleanOrderItemLabel(item?.warehouseName || item?.name || item?.sku || item?.title || '');
+    if (!label) continue;
+    const rawQty = Number(item?.quantity ?? item?.orderNum ?? 1);
+    const qty = Number.isFinite(rawQty) && rawQty > 0 ? Math.round(rawQty) : 1;
+    const key = label.toLowerCase();
+    const existing = byKey.get(key);
+    if (existing) {
+      existing.qty += qty;
+    } else {
+      const entry = { label, qty };
+      byKey.set(key, entry);
+      aggregated.push(entry);
+    }
+  }
+  if (!aggregated.length) return id;
+  let summary = aggregated.map(entry => `${entry.label}×${entry.qty}`).join('+');
+  const maxSummary = 96 - id.length - 1;
+  if (summary.length > maxSummary && maxSummary > 6) {
+    summary = summary.slice(0, maxSummary).replace(/[+\s.]+$/g, '');
+  }
+  const combined = summary ? `${id}-${summary}` : id;
+  if (RESERVED_SEGMENT_NAME.test(combined)) return id;
+  return combined.replace(/[. ]+$/g, '') || id;
+}
+
+export async function orderArtworkPath(root, shopName, orderId, folderName = orderId) {
   if (typeof shopName !== 'string' || !shopName.trim()) throw Error('缺少面板店铺名，无法确定保存目录');
   if (!/^\d{5,30}$/.test(orderId)) throw Error('订单号无效');
+  const targetFolder = typeof folderName === 'string' && folderName.trim() ? folderName.trim() : orderId;
+  if (targetFolder !== orderId) {
+    if (!targetFolder.startsWith(orderId) || /[\\/]/.test(targetFolder)) throw Error('订单文件夹名无效');
+    validatePath(targetFolder);
+  }
   // 与店铺缓存的 folder 用同一套规则，保证作品和子会话保存到同一个店铺文件夹（如 SHOP01-Demo）。
   const shop = shopFolderName(shopName);
   let directory = workspacePath(root);
   let relative = '';
-  for (const part of [shop, orderId]) {
+  for (const part of [shop, targetFolder]) {
     relative = path.join(relative, part);
     try { await fs.promises.mkdir(path.join(directory, part)); }
     catch (err) { if (err.code !== 'EEXIST') throw err; }

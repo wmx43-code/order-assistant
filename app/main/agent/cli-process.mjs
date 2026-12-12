@@ -12,6 +12,21 @@ export function startCli(cli, args, {cwd=os.tmpdir(), env={}, quiet=false}={}) {
   const environment = {...process.env, ...env};
   // The desktop host may itself run inside a CLI. Its control sockets and SDK flags belong to that host.
   for (const key of Object.keys(environment)) if (/^(?:CLAUDECODE$|CLAUDE_CODE_|CODEX_INTERNAL_|ELECTRON_RUN_AS_NODE$|NODE_OPTIONS$)/.test(key)) delete environment[key];
+  if (!windows) {
+    // macOS / Linux 从桌面图标启动时 PATH 极短，补齐 CLI 所在目录与 Homebrew/Node 常用目录，避免 #!/usr/bin/env node 找不到 node。
+    const home = os.homedir();
+    const extraPath = [
+      bin && path.isAbsolute(bin) ? path.dirname(bin) : '',
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+      path.join(home, '.local', 'bin'),
+      path.join(home, '.npm-global', 'bin'),
+      path.join(home, '.volta', 'bin'),
+      path.join(home, '.bun', 'bin'),
+    ].filter(Boolean);
+    const currentPath = String(environment.PATH || '').split(path.delimiter).filter(Boolean);
+    environment.PATH = [...new Set([...currentPath, ...extraPath])].join(path.delimiter);
+  }
   if (cli.id === 'dsh') {
     for (const key of Object.keys(environment)) if (key.toUpperCase()==='DSH_PERMISSION_MODE') delete environment[key];
   }

@@ -13,6 +13,7 @@ import { rpcConnection, runAcp } from './acp.mjs';
 import { conversationInput } from '../session-context.mjs';
 
 import { reviewTool } from '../../tools/review-tools.mjs';
+import { runApiProvider } from './api-provider.mjs';
 function resolveScopedMcp() {
   const here = path.dirname(fileURLToPath(import.meta.url));
   for (const dir of [here, path.resolve(here, '..')]) {
@@ -70,7 +71,7 @@ async function runClaude({cli,model,dir,cwd,server,prompt,messages,signal,event,
   await writeFile(config,JSON.stringify({mcpServers:server ? {orders:server} : {}}),{mode:0o600});
   await writeFile(system,prompt,{mode:0o600});
   const allowed=[...toolNames].map(t=>'mcp__orders__'+t);
-  const args=['-p','--input-format','stream-json','--output-format','stream-json','--verbose','--include-partial-messages','--permission-mode','default','--permission-prompt-tool','stdio','--mcp-config',config,'--allowedTools',allowed.join(','),'--no-session-persistence','--max-turns',String(maxSteps+2),'--append-system-prompt-file',system];
+  const args=['-p','--input-format','stream-json','--output-format','stream-json','--verbose','--include-partial-messages','--permission-mode','default','--permission-prompt-tool','stdio','--mcp-config',config,...(allowed.length?['--allowedTools',allowed.join(',')]:[]),'--no-session-persistence','--max-turns',String(maxSteps+2),'--append-system-prompt-file',system];
   if (restricted) args.push('--strict-mcp-config','--tools','');
   if(model!=='default') args.push('--model',model);
   if(effort) args.push('--effort',effort);
@@ -80,6 +81,10 @@ async function runClaude({cli,model,dir,cwd,server,prompt,messages,signal,event,
   const input=stdin=>stdin.write(JSON.stringify({type:'user',message:{role:'user',content},parent_tool_use_id:null})+'\n');
   await invokeCli(cli,args,{cwd,signal,timeout:1200000,input,async onLine(line,stdin) {
     const j=json(line);
+    if(j.type==='system' && j.subtype==='api_retry' && Number(j.attempt)>=3) {
+      stdin.end();
+      throw cliError(cli, `API 连接重试失败（${j.error || j.error_status || 'unknown'}）`);
+    }
     if(j.type==='control_request' && j.request?.subtype==='can_use_tool') {
       const req=j.request;
       let response;
@@ -136,8 +141,47 @@ async function runCodex({cli,model,cwd,server,prompt,messages,signal,event,permi
     if(turn?.status!=='completed') throw cliError(cli,turn?.error?.message || '');
   } finally {await conn.close();}
 }
+let apiToolCatalog;
+async function loadApiToolDefs() {
+  if (!apiToolCatalog) {
+    const [mgr, auto, roles, skills] = await Promise.all([
+      import('../manager.mjs'),
+      import('../automations.mjs'),
+      import('../shop-roles.mjs'),
+      import('../skills/index.mjs'),
+    ]);
+    const roleTools = typeof roles.allRoleTools === 'function' ? roles.allRoleTools() : (roles.roleCatalog ? roles.roleCatalog().flatMap(r => Array.isArray(r.tools) ? r.tools : []) : []);
+    apiToolCatalog = [
+      ...definitions,
+      ...generalDefinitions,
+      reviewTool,
+      ...(mgr.shopControlTools || []),
+      auto.manageAutomationTool,
+      ...roleTools,
+      skills.loadSkillTool,
+      skills.startOrderSkillTool,
+      skills.preShipCheckTool,
+      skills.refreshLogisticsTool,
+      skills.warehouseMoveTool,
+    ].filter(Boolean);
+  }
+  return apiToolCatalog;
+}
 const adapters={claude:runClaude,codex:runCodex};
 export async function runCli({cli,model,settings,messages,signal,event,call,cwd,onClose,permission,tools,extraTools = [],attachmentInput,effort}) {
+  if (cli?.kind === 'api') {
+    const maxSteps = settings?.maxSteps ?? 50;
+    const names = new Set(tools ?? [...defaultTools, ...extraTools]);
+    const defs = await loadApiToolDefs();
+    const toolDefs = defs.filter(t => t?.name && names.has(t.name));
+    const prompt = messages[0].content + (!toolDefs.length ? '\n仅根据消息作答。' : '\n需要读写文件、操作网页或查订单时，请调用提供的工具函数。');
+    try {
+      await runApiProvider({ cli, model, prompt, messages, signal, event, call, maxSteps, toolDefs, attachmentInput });
+    } finally {
+      onClose();
+    }
+    return;
+  }
   const dir=await mkdtemp(path.join(os.tmpdir(),'desktop-agent-'));let bridge;
   try {
     const maxSteps=settings.maxSteps??50;

@@ -16,9 +16,9 @@ import {
   PanelRightClose,
   Play,
   Plug,
-  RefreshCw,
   Search,
   Settings2,
+  SlidersHorizontal,
   Store,
   ToggleLeft,
   ToggleRight,
@@ -30,7 +30,9 @@ import { assertSuccess, errorText, label } from './api'
 import { Avatar, IconButton, ResizableSidebar, RightSidebarPanelCard } from './Shell'
 import { Orders } from './Orders'
 import { KefuPanel } from './KefuPanel'
+import { KefuSettingsPanel } from './KefuSettingsPanel'
 import { MeishuPanel } from './MeishuPanel'
+import { ConnectorsPanel } from './ConnectorsPanel'
 import { roleIcons } from './roles'
 import { ShopSettingsPanel } from './ShopSettings'
 
@@ -53,7 +55,7 @@ export function environment(s: Status) {
     },
   ]
 }
-export type Tab = 'home' | 'connectors' | 'chats' | 'files' | 'orders' | 'kefu' | 'meishu' | 'shop-settings'
+export type Tab = 'home' | 'connectors' | 'chats' | 'files' | 'orders' | 'kefu' | 'kefu-settings' | 'meishu' | 'shop-settings'
 function Home({ w, manage }: { w: Workbench; manage: () => void }) {
   const m = w.manager,
     [items, setItems] = useState<Item[]>([]),
@@ -423,13 +425,19 @@ export function Panels({
         <div className="tabs" role="tablist" aria-label="侧栏视图">
           {tabs
             .filter(t => t.id !== 'shop-settings' || w.shop)
-            .map((t) =>
-              t.id === 'home' && w.activeRole && w.activeRole.id !== 'shipper'
-                ? { id: w.activeRole.panel, label: w.activeRole.id === 'kefu' ? '消息' : '设计', icon: roleIcons[w.activeRole.icon] }
-                : t.id === 'home' && w.shop && w.api.getOrderStates
-                ? { id: 'orders' as const, label: '订单', icon: Store }
-                : t,
-            )
+            .flatMap((t) => {
+              if (t.id === 'home' && w.activeRole && w.activeRole.id !== 'shipper') {
+                const primary = { id: w.activeRole.panel as Tab, label: w.activeRole.id === 'kefu' ? '消息' : '设计', icon: roleIcons[w.activeRole.icon] }
+                if (w.activeRole.id === 'kefu') {
+                  return [primary, { id: 'kefu-settings' as const, label: '客服设置', icon: SlidersHorizontal }]
+                }
+                return [primary]
+              }
+              if (t.id === 'home' && w.shop && w.api.getOrderStates) {
+                return [{ id: 'orders' as const, label: '订单', icon: Store }]
+              }
+              return [t]
+            })
             .map((t) => (
               <button
                 key={t.id}
@@ -450,40 +458,12 @@ export function Panels({
       <RightSidebarPanelCard>
         {tab === 'home' && <Home key={w.selected} w={w} manage={manage} />}
         {tab === 'kefu' && w.activeRole?.id === 'kefu' && <KefuPanel key={w.selected} w={w} />}
+        {tab === 'kefu-settings' && w.activeRole?.id === 'kefu' && <KefuSettingsPanel key={w.selected} w={w} />}
         {tab === 'meishu' && w.activeRole?.id === 'meishu' && <MeishuPanel key={w.selected} w={w} />}
         {tab === 'orders' && w.shop && (!w.activeRole || w.activeRole.id === 'shipper') && w.api.getOrderStates && <Orders key={w.selected} w={w} />}
         {tab === 'files' && <Files key={w.selected + (w.settings.workspaceDir || '')} w={w} />}
         {tab === 'shop-settings' && w.shop && <ShopSettingsPanel key={w.shop.envId} api={w.api} envId={w.shop.envId} />}
-        {tab === 'connectors' && (
-          <div className="panel-scroll">
-            <h2 className="panel-heading">
-              <Plug />
-              连接器
-            </h2>
-            {environment(w.status).map((s, i) => (
-              <div key={s.label} className="connector">
-                <i className={`dot ${s.ok ? 'green' : 'muted'}`} />
-                <span>
-                  {s.label}
-                  <small>{s.detail}</small>
-                </span>
-                {i === 0 && w.api.rescanClis && (
-                  <IconButton
-                    label="重新检测模型"
-                    onClick={() =>
-                      void w.api
-                        .rescanClis?.()
-                        .then(() => Promise.all([w.refreshStatus(), w.refreshModels()]))
-                        .catch(w.report)
-                    }
-                  >
-                    <RefreshCw />
-                  </IconButton>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
+        {tab === 'connectors' && <ConnectorsPanel w={w} />}
         {tab === 'chats' && (
           <div className="panel-scroll">
             <h2 className="panel-heading">

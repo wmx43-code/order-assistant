@@ -10,7 +10,7 @@ export function SubAgents({ w, target, close }: { w: Workbench; target: RoleDial
   const ref = useRef<HTMLDialogElement>(null)
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
   const { shop, remove } = target
-  const current = w.sessions.filter(s => s.shop?.envId === shop.envId)
+  const current = w.sessions.filter(s => s.shop?.envId === shop.envId && !s.taskParentId)
   const available = w.roles.filter(r => !current.some(s => (s.shopRole ?? 'shipper') === r.id))
   const role = w.roles.find(r => r.id === (remove?.shopRole ?? 'shipper'))
   const title = remove ? `移除${role?.name || '子智能体'}` : '添加子智能体'

@@ -1193,10 +1193,15 @@ kbd {
   color: var(--foreground);
   border: 1px solid var(--line);
   border-radius: 12px;
-  width: min(390px, 90vw);
-  max-height: 85vh;
-  padding: 18px;
+  width: min(440px, 92vw);
+  max-height: 88vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 20px;
   box-shadow: var(--shadow);
+}
+.dialog.dialog-wide {
+  width: min(740px, 92vw);
 }
 .dialog::backdrop {
   background: #0004;
@@ -1278,14 +1283,51 @@ kbd {
   min-height: 46px;
 }
 .dialog fieldset {
-  max-height: 220px;
-  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 14px 12px;
+  max-height: none;
+  overflow: visible;
+  min-width: 0;
+}
+.dialog .actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.dialog .actions button:not(.primary) {
+  border: 1px solid var(--line);
+  background: var(--background);
+  color: var(--foreground);
+  padding: 5px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.dialog .actions button:not(.primary):hover:not(:disabled) {
+  background: var(--sidebar);
 }
 .check-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   padding: 6px 0;
+  min-width: 0;
+}
+.check-row > span {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.check-row > span > small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 .check-row input {
   accent-color: var(--accent);

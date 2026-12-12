@@ -2,7 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 // runOrderActions({sessionId, envId, orderIds, action: 'audit' | 'ship'}) reports via onEvent.
 const api = {};
-for (const method of ['listModels', 'rescanClis', 'listSessions', 'createSession', 'runShopTask', 'deleteSession', 'renameSession', 'setSessionModel', 'setSessionEffort', 'getHistory', 'send', 'stop', 'decidePermission', 'getStatus', 'getOrderStates', 'getOrderDetail', 'runOrderAction', 'runOrderActions', 'openDxmEdge', 'getSettings', 'saveSettings', 'getShopSettings', 'setShopSettings', 'listWorkspace', 'openWorkspacePath', 'revealWorkspacePath', 'chooseWorkspaceDir']) {
+for (const method of ['listModels', 'rescanClis', 'listSessions', 'createSession', 'runShopTask', 'deleteSession', 'renameSession', 'setSessionModel', 'setSessionEffort', 'getHistory', 'send', 'stop', 'decidePermission', 'getStatus', 'getOrderStates', 'getOrderDetail', 'runOrderAction', 'runOrderActions', 'openDxmEdge', 'getSettings', 'saveSettings', 'getShopSettings', 'setShopSettings', 'listShopListings', 'pickListingExampleImage', 'saveListingExample', 'listWorkspace', 'openWorkspacePath', 'revealWorkspacePath', 'chooseWorkspaceDir']) {
   api[method] = (...args) => ipcRenderer.invoke(`agent:${method}`, ...args);
 }
 api.skills = {
@@ -61,6 +61,17 @@ api.updater = {
   status: () => ipcRenderer.invoke('agent:getUpdateStatus'),
   check: () => ipcRenderer.invoke('agent:checkUpdate'),
   openDownload: kind => ipcRenderer.invoke('agent:openUpdateDownload', kind),
+};
+api.connectors = {
+  get: refresh => ipcRenderer.invoke('agent:getConnectors', refresh),
+  saveCliConfig: payload => ipcRenderer.invoke('agent:saveCliConfig', payload),
+  pickCliPath: id => ipcRenderer.invoke('agent:pickCliPath', id),
+  installCli: id => ipcRenderer.invoke('agent:installCli', id),
+  loginCli: id => ipcRenderer.invoke('agent:loginCli', id),
+  openCliDocs: id => ipcRenderer.invoke('agent:openCliDocs', id),
+  saveApiProvider: payload => ipcRenderer.invoke('agent:saveApiProvider', payload),
+  deleteApiProvider: id => ipcRenderer.invoke('agent:deleteApiProvider', id),
+  testApiProvider: payload => ipcRenderer.invoke('agent:testApiProvider', payload),
 };
 api.automations = {
   list: managerId => ipcRenderer.invoke('agent:listAutomations', managerId),

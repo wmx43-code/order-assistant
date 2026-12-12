@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -18,9 +18,12 @@ import {
 } from 'lucide-react'
 import './markdown.js'
 import { NativeChatComposerPrimaryButton, Popover, IconButton } from './Shell'
-import type { Workbench } from './useWorkbench'
+import type { ChatLine, Workbench } from './useWorkbench'
 import { approval, BatchChecks, ImageDialog, RichCard } from './Cards'
 import type { CardRenderers, ImagePreview } from './Cards'
+import { groupChatTurns } from './chatGroups'
+import { ActivityTurnView, OrderTurnView } from './ChatActivity'
+import { KefuThreadView } from './KefuThreadView'
 import { AttachmentCard, maxAttachments, saveFile } from './Attachments'
 import { Review } from './Review'
 import type { Attachment, PermissionMode } from './api'
@@ -79,6 +82,18 @@ export function Chat({ w }: { w: Workbench }) {
   const [image, zoom] = useState<ImagePreview>(),
     [jump, setJump] = useState(false)
   const review = w.shop && approval(w.messages, w.active)
+  const isKefuThread = Boolean(w.active?.taskParentId && w.active.shopRole === 'kefu' && w.active.taskMeta?.kind === 'kefu-thread')
+  const { etsyRows, regularRows } = useMemo(() => {
+    if (!isKefuThread) return { etsyRows: [] as ChatLine[], regularRows: w.messages }
+    const etsy: ChatLine[] = []
+    const rest: ChatLine[] = []
+    for (const row of w.messages) {
+      if (row.kefuMessage) etsy.push(row)
+      else rest.push(row)
+    }
+    return { etsyRows: etsy, regularRows: rest }
+  }, [isKefuThread, w.messages])
+  const turns = useMemo(() => groupChatTurns(regularRows, w.working), [regularRows, w.working])
   const scroller = useRef<HTMLDivElement>(null),
     follow = useRef(true),
     input = useRef<HTMLTextAreaElement>(null)
@@ -198,7 +213,7 @@ export function Chat({ w }: { w: Workbench }) {
           setJump(distanceFromEnd > 1)
         }}
       >
-        {!w.messages.length ? (
+        {!w.messages.length && !isKefuThread ? (
           <div className="welcome">
             <span className="welcome-icon"><WelcomeIcon /></span>
             <h1>{title}</h1>
@@ -219,71 +234,116 @@ export function Chat({ w }: { w: Workbench }) {
           </div>
         ) : (
           <div className="message-list">
-            {w.messages.map((row) =>
-              row.review ? <Review key={row.id} state={row.review} w={w} /> : row.work || row.permission ? (
-                <RichCard
-                  key={row.id}
-                  row={row}
-                  w={w}
-                  fill={(text) => {
-                    setDraft(text)
-                    input.current?.focus()
-                  }}
-                  zoom={zoom}
-                />
-              ) : row.role === 'notice' && row.kind === 'compacted' ? (
-                <div key={row.id} className="compaction-notice" role="separator" aria-label={row.text}>
-                  {row.text}
-                </div>
-              ) : (
-                <article key={row.id} className={`message ${row.role}`}>
-                  {row.role === 'assistant' && (
-                    <div className="speaker">
-                      <Sparkles />
-                      {title}
-                    </div>
-                  )}
-                  {row.shopReceipt ? (
-                    <button
-                      className="receipt"
-                      disabled={!!row.shopReceipt.childId && !w.sessions.some(s => s.id === row.shopReceipt?.childId)}
-                      onClick={() => {
-                        if (row.shopReceipt?.childId) w.select(row.shopReceipt.childId)
-                        else if (row.shopReceipt?.shop) void w.selectShop(row.shopReceipt.shop).catch(w.report)
-                      }}
-                    >
-                      <Store />
-                      {row.text || row.shopReceipt.summary || row.shopReceipt.error}
-                      <ArrowUpRight />
-                    </button>
-                  ) : (
-                    <>
-                      {row.text && <Markdown text={row.text} />}
-                      {!!row.attachments?.length && <div className="attachment-list" aria-label="消息附件">
-                        {row.attachments.map((file) => <AttachmentCard key={file.id} file={file} api={w.api.attachments} zoom={zoom} />)}
-                      </div>}
-                      {row.role === 'assistant' &&
-                        row.text?.includes('申请前核对（ADS vs 店小秘）') && (
-                          <BatchChecks
-                            text={row.text}
-                            timestamp={/Etsy 本地快照时间：([^。\n]+)/.exec(row.text)?.[1]}
-                          />
-                        )}
-                    </>
-                  )}
-                  {row.role === 'assistant' && row.text && (
-                    <IconButton
-                      label="复制回复"
-                      onClick={() =>
-                        void navigator.clipboard.writeText(row.text || '').catch(w.report)
-                      }
-                    >
-                      <Copy />
-                    </IconButton>
-                  )}
-                </article>
-              ),
-            )}
+            {isKefuThread && <KefuThreadView w={w} etsyRows={etsyRows} zoom={zoom} />}
+            {(() => {
+              const fillDraft = (text: string) => {
+                setDraft(text)
+                input.current?.focus()
+              }
+              const renderRow = (row: ChatLine) =>
+                row.review ? <Review key={row.id} state={row.review} w={w} /> : row.work || row.permission ? (
+                  <RichCard
+                    key={row.id}
+                    row={row}
+                    w={w}
+                    fill={fillDraft}
+                    zoom={zoom}
+                  />
+                ) : row.role === 'notice' && row.kind === 'compacted' ? (
+                  <div key={row.id} className="compaction-notice" role="separator" aria-label={row.text}>
+                    {row.text}
+                  </div>
+                ) : (
+                  <article key={row.id} className={`message ${row.role}`}>
+                    {row.role === 'assistant' && (
+                      <div className="speaker">
+                        <Sparkles />
+                        {title}
+                      </div>
+                    )}
+                    {row.shopReceipt ? (
+                      <button
+                        className="receipt"
+                        disabled={!!row.shopReceipt.childId && !w.sessions.some(s => s.id === row.shopReceipt?.childId)}
+                        onClick={() => {
+                          if (row.shopReceipt?.childId) w.select(row.shopReceipt.childId)
+                          else if (row.shopReceipt?.shop) void w.selectShop(row.shopReceipt.shop).catch(w.report)
+                        }}
+                      >
+                        <Store />
+                        {row.text || row.shopReceipt.summary || row.shopReceipt.error}
+                        <ArrowUpRight />
+                      </button>
+                    ) : (
+                      <>
+                        {row.text && <Markdown text={row.text} />}
+                        {!!row.attachments?.length && <div className="attachment-list" aria-label="消息附件">
+                          {row.attachments.map((file) => <AttachmentCard key={file.id} file={file} api={w.api.attachments} zoom={zoom} />)}
+                        </div>}
+                        {row.role === 'assistant' &&
+                          row.text?.includes('申请前核对（ADS vs 店小秘）') && (
+                            <BatchChecks
+                              text={row.text}
+                              timestamp={/Etsy 本地快照时间：([^。\n]+)/.exec(row.text)?.[1]}
+                            />
+                          )}
+                      </>
+                    )}
+                    {row.role === 'assistant' && row.text && (
+                      <IconButton
+                        label="复制回复"
+                        onClick={() =>
+                          void navigator.clipboard.writeText(row.text || '').catch(w.report)
+                        }
+                      >
+                        <Copy />
+                      </IconButton>
+                    )}
+                  </article>
+                )
+
+              const latestTurnForOrder = new Map<string, number>()
+              turns.forEach((item, idx) => {
+                if (item.kind === 'turn' && item.mode === 'orders') {
+                  for (const o of item.orders) latestTurnForOrder.set(o.orderId, idx)
+                }
+              })
+              return turns.map((item, idx) => {
+                if (item.kind === 'standalone') return renderRow(item.row)
+                const activeOrderIds =
+                  item.mode === 'orders'
+                    ? new Set(item.orders.filter((o) => latestTurnForOrder.get(o.orderId) === idx).map((o) => o.orderId))
+                    : undefined
+                return (
+                  <Fragment key={item.id}>
+                    {item.user && renderRow(item.user)}
+                    {item.mode === 'orders' ? (
+                      <OrderTurnView
+                        turn={item}
+                        activeOrderIds={activeOrderIds}
+                        title={title}
+                        w={w}
+                        fill={fillDraft}
+                        zoom={zoom}
+                        Markdown={Markdown}
+                        renderRow={renderRow}
+                      />
+                    ) : item.mode === 'activity' ? (
+                      <ActivityTurnView
+                        turn={item}
+                        w={w}
+                        fill={fillDraft}
+                        zoom={zoom}
+                        Markdown={Markdown}
+                        renderRow={renderRow}
+                      />
+                    ) : (
+                      item.rows.map((row) => renderRow(row))
+                    )}
+                  </Fragment>
+                )
+              })
+            })()}
           </div>
         )}
       </div>
@@ -343,7 +403,7 @@ export function Chat({ w }: { w: Workbench }) {
             ref={input}
             data-native-chat-prompt-editor=""
             aria-label="消息"
-            placeholder={`给${title}发消息…`}
+            placeholder={isKefuThread ? `让 AI 结合与 ${w.active?.title || '买家'} 的完整聊天记录拟稿、改写或查单…` : `给${title}发消息…`}
             value={draft}
             maxLength={64000}
             disabled={!w.ready}

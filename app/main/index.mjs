@@ -22,12 +22,20 @@ import { createReviewWorkflow } from '../tools/review-tools.mjs';
 import { assertShopBinding, scopedPanelRead } from './manager-scope.mjs';
 import { listCachedShops, detect as detectShops, importOrRefresh } from '../shops/index.mjs';
 import { registerShopIpc, removeLocalShop, shopCacheDir, SHOP_IPC_CHANNELS } from './ipc-shops.mjs';
-import { readShopSettings, writeShopSettings } from '../shops/shop-settings.mjs';
+import { readShopSettings, writeShopSettings, saveListingExample, saveListingExampleImage } from '../shops/shop-settings.mjs';
+import { listShopListings } from '../shops/shop-listings.mjs';
 import { configureCanvaMatches } from '../../lib/canva-editor.mjs';
+import { closeActiveBidiSessions } from '../../lib/bidi.mjs';
 import { chooseModel, listModels, makeGeneratedImagePreview, runTurn } from './agent/index.mjs';
 import { chooseEffort, effortFor } from './agent/effort.mjs';
 import { detectClis } from './agent/cli-detect.mjs';
+import {
+  API_PRESETS, CLI_CATALOG, catalogItem, configureConnectorsPath, deleteApiProvider,
+  launchCliTerminal, listPublicApiProviders, readConnectorsConfig, saveApiProvider,
+  saveCliOverride, testApiProviderConnection,
+} from './agent/connectors.mjs';
 import { startOrderActions } from '../tools/order-batch.mjs';
+import { formatBatchDispatchSummary } from '../tools/batch-planner.mjs';
 import { dxmSearch, isAppTab } from '../../lib/dxm.mjs';
 import { logisticsRequest, startOrderAction, listingVerificationEntries } from '../tools/order-actions.mjs';
 import { showEtsyVerificationPage } from '../../lib/order-artwork.mjs';
@@ -35,6 +43,7 @@ import { moveWarehouseOrders } from '../tools/warehouse-tools.mjs';
 import { permissionBroker } from './permissions.mjs';
 import { persistCompaction, scrubCredentials } from './session-context.mjs';
 import { removeAvatarFile, saveAvatarFromFile } from './avatars.mjs';
+import { readKefuThreadArchive, readKefuThreadImageDataUrl } from './kefu-threads.mjs';
 import { listWorkspace, workspacePath } from './workspace.mjs';
 import { configureOrderCache, getOrderDetail, getOrderStates, getStatus, openDxmEdge, browserStatus, browserOpen, serial } from '../tools/orders-tools.mjs';
 import { createUpdater } from './updater.mjs';
@@ -174,6 +183,126 @@ function removeManager(id) {
   store.remove(id);
   return {ok:true};
 }
+function deriveTaskStatus(session, terminal) {
+  if (terminal?.type === 'error') {
+    return { status: 'failed', statusText: terminal.message === '已停止' ? '已停止' : '失败' };
+  }
+  const orders = session.orderAction?.orders || [];
+  if (orders.some(o => o.status === 'inscription')) return { status: 'waiting', statusText: '刻字待确认' };
+  if (orders.some(o => o.status === 'artwork-process')) return { status: 'waiting', statusText: '工艺待确认' };
+  if (orders.some(o => o.status === 'listing-retry')) return { status: 'waiting', statusText: '等待重试' };
+  if (orders.some(o => o.status === 'ready')) return { status: 'waiting', statusText: '待保存 JPG' };
+  if (orders.some(o => o.status === 'saved' || o.status === 'shipment-check')) return { status: 'waiting', statusText: '待确认发货' };
+  if (orders.length && orders.every(o => o.status === 'failed')) {
+    if (orders.some(o => /缺少样式/.test(String(o.error || '')))) return { status: 'waiting', statusText: '缺少样式' };
+    return { status: 'failed', statusText: '失败' };
+  }
+  if (orders.some(o => o.status === 'failed')) return { status: 'waiting', statusText: '部分待处理' };
+  if (session.orderAction?.stage === 'done') return { status: 'done', statusText: '已完成' };
+  return { status: 'done', statusText: '空闲' };
+}
+
+async function spawnShipperTasks({ parentSession, plan, flow, event }) {
+  const models = await listModels().catch(() => []);
+  const envId = flow.orders[0]?.envId || parentSession.shop?.envId;
+  const waveEntries = [];
+  const summaryTasks = [];
+
+  for (const wave of plan.waves) {
+    const waveChildren = [];
+    for (const worker of wave.workers) {
+      const orderIds = worker.orders.map(o => o.orderId);
+      const title = orderIds.length === 1
+        ? `#${orderIds[0]}`
+        : `#${orderIds[0]} 等 ${orderIds.length} 单`;
+      const requestedModel = worker.cli ? `${worker.cli.cliId}:${worker.cli.model}` : parentSession.modelId;
+      const modelId = chooseModel(requestedModel, models);
+      const shopPrefix = worker.shopLabel ? `${worker.shopLabel} · ` : '';
+      const scope = worker.orders.length > 1 && worker.sharedByImages
+        ? `${shopPrefix}同店铺${worker.listingLabel}`
+        : worker.orders.length > 1 && worker.listingIds.length
+          ? `${shopPrefix}同 ${worker.listingLabel}`
+          : worker.listingIds.length
+            ? `${shopPrefix}${worker.listingLabel}`
+            : `${shopPrefix}独立商品`;
+      const taskMeta = {
+        workerLabel: worker.workerLabel,
+        cliName: worker.cliName,
+        listingLabel: scope,
+        listingIds: worker.listingIds,
+        sharedByImages: Boolean(worker.sharedByImages),
+        orderIds,
+        action: flow.action,
+        waveIndex: wave.waveIndex,
+        status: wave.waveIndex === 1 ? 'running' : 'queued',
+        statusText: wave.waveIndex === 1 ? '工作中' : `第 ${wave.waveIndex} 批排队`,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      const child = store.createTaskSession({ parentSession, modelId, title, taskMeta });
+      const childBatch = startOrderActions({ envId, orderIds, action: flow.action });
+      for (const target of childBatch.orders) {
+        const src = worker.orders.find(o => o.orderId === target.orderId);
+        if (!src) continue;
+        if (src.listingIds?.length) target.listingIds = [...src.listingIds];
+        if (src.listingShopKey) target.listingShopKey = src.listingShopKey;
+        if (src.listingShopLabel) target.listingShopLabel = src.listingShopLabel;
+        if (src.listingImageKeys?.length) target.listingImageKeys = [...src.listingImageKeys];
+        if (src.listingGallerySets?.length) target.listingGallerySets = [...src.listingGallerySets];
+      }
+      child.orderAction = childBatch;
+      store.save(child);
+      const startText = `开始批量${flow.action === 'audit' ? '审核' : '出图'}，订单 ${orderIds.join('、')}。`;
+      waveChildren.push({ child, startText });
+      summaryTasks.push({
+        sessionId: child.id,
+        title: child.title,
+        workerLabel: worker.workerLabel,
+        cliName: worker.cliName,
+        scope,
+        orderIds,
+        waveIndex: wave.waveIndex,
+      });
+    }
+    waveEntries.push({ waveIndex: wave.waveIndex, children: waveChildren });
+  }
+
+  emit(null, { type: 'sessions-changed' });
+  const dispatchText = formatBatchDispatchSummary(plan);
+  if (dispatchText) {
+    event({ type: 'text-delta', text: `${dispatchText}\n\n已为每个任务在发货员下方创建独立子智能体，你可以随时点开任意子智能体单独沟通、确认或下载，彼此互不影响。\n\n` });
+  }
+  const callId = randomUUID();
+  event({ type: 'tool-call', callId, name: 'task_dispatch', args: { totalOrders: plan.totalOrders, tasks: summaryTasks.length } });
+  event({
+    type: 'tool-result',
+    callId,
+    name: 'task_dispatch',
+    ok: true,
+    data: {
+      kind: 'task-dispatch',
+      parentSessionId: parentSession.id,
+      totalOrders: plan.totalOrders,
+      maxOrders: plan.maxOrders,
+      tasks: summaryTasks,
+    },
+  });
+
+  // 按波次并行启动各任务子智能体（单批总并发不超过 5 单），且不阻塞发货员主会话。
+  void (async () => {
+    for (const wave of waveEntries) {
+      await Promise.allSettled(wave.children.map(async ({ child, startText }) => {
+        if (!store.sessions.has(child.id)) return;
+        try {
+          await beginTurn(child.id, startText, undefined, false, { skill: orderSkill(child.orderAction) });
+        } catch (err) {
+          console.warn('任务子智能体执行结束', child.id, err?.message || err);
+        }
+      }));
+    }
+  })();
+}
+
 function beginTurn(id, text, parentSignal, readOnly = false, context = {}) {
   const s = idle(id, Boolean(parentSignal) || store.sessions.get(id)?.role === 'manager');
   const files = context.attachments;
@@ -201,6 +330,11 @@ function beginTurn(id, text, parentSignal, readOnly = false, context = {}) {
     context.onAccepted();
   }
   running.set(id, controller); emit(id, { type: 'start' });
+  if (s.taskParentId) {
+    s.taskMeta = { ...(s.taskMeta || {}), status: 'running', statusText: '工作中', updatedAt: Date.now() };
+    store.save(s);
+    emit(null, { type: 'sessions-changed' });
+  }
   let assistant, lastToolResult;
   function event(e, summary) {
     signal.throwIfAborted();
@@ -250,6 +384,7 @@ function beginTurn(id, text, parentSignal, readOnly = false, context = {}) {
         emit(id,{type:'compacted',message:notice});
       },
       trackOrderWrites, onOrderControl:refreshAfterOrderControl,
+      spawnShipperTasks: s.shop && s.shopRole === 'shipper' && !s.taskParentId ? spawnShipperTasks : undefined,
       reviewPending:(args,deadline,recordOrderWrite)=>runReview({...args,sessionId:id},deadline,recordOrderWrite),
       warehouseMove:(args,deadline)=>runWarehouseMove({sessionId:id,...args},deadline),
       attachmentPath:attachments.location,
@@ -305,12 +440,16 @@ function beginTurn(id, text, parentSignal, readOnly = false, context = {}) {
         if (s.shop) result = childResult(terminal);
         if (store.sessions.has(id)) {
           if (s.shop && accepted && !context.taskId) s.lastTurn = {...result,updatedAt:Date.now()};
+          if (s.taskParentId) {
+            s.taskMeta = { ...(s.taskMeta || {}), ...deriveTaskStatus(s, terminal), updatedAt: Date.now() };
+          }
           store.save(s);
-          if (s.parentId) dispatcher.finishChildTurn(s);
+          if (s.parentId && !s.taskParentId) dispatcher.finishChildTurn(s);
         }
       }
       catch (err) { terminal = {type:'error',message:`保存会话失败：${err.message}`}; }
       running.delete(id); emit(id, terminal);
+      if (s.taskParentId) emit(null, { type: 'sessions-changed' });
     }
     if (terminal.type === 'error') throw Error(terminal.message);
     if (parentSignal && result) {
@@ -365,7 +504,24 @@ function legacyImageBytes(url) {
   return Buffer.from(url.slice(prefix[0].length),'base64');
 }
 async function historyWithImagePreviews(id) {
-  return Promise.all(store.get(id).history.map(async row => {
+  const session = store.get(id);
+  const envId = session.shop?.envId || '';
+  const kefuConvId = session.taskMeta?.kind === 'kefu-thread' ? session.taskMeta.conversationId : '';
+  const kefuArchive = envId && kefuConvId ? readKefuThreadArchive(envId, kefuConvId) : null;
+  const kefuAvatar = envId && kefuArchive?.avatarFile ? readKefuThreadImageDataUrl(envId, kefuArchive.avatarFile) : null;
+  return Promise.all(session.history.map(async row => {
+    if (row?.kefuMessage && envId) {
+      const localImages = Array.isArray(row.kefuMessage.localImages) ? row.kefuMessage.localImages : [];
+      const imageDataUrls = localImages.map(f => readKefuThreadImageDataUrl(envId, f)).filter(Boolean);
+      return {
+        ...row,
+        kefuMessage: {
+          ...row.kefuMessage,
+          ...(imageDataUrls.length ? { imageDataUrls } : {}),
+          ...(kefuAvatar && row.kefuMessage.from === 'buyer' ? { avatarDataUrl: kefuAvatar } : {}),
+        },
+      };
+    }
     const result = row.toolResult;
     if (result?.name !== generatedImageTool || !result.ok || !result.data) return row;
     const {dataUrl,...data} = result.data;
@@ -467,9 +623,25 @@ const methods = {
   },
   renameSession(id, title) { const s = store.get(id); s.title = String(title || '').trim().slice(0,120) || '新会话'; store.save(s); },
   deleteSession(id) {
+    const target = store.get(id);
+    if (target.taskParentId) {
+      stopSession(id);
+      store.removeRole(id);
+      emit(null, { type: 'sessions-changed' });
+      return;
+    }
     const session = idle(id);
     if (session.role === 'manager') removeManager(id);
-    else if (session.shop) store.removeRole(id);
+    else if (session.shop) {
+      for (const child of [...store.sessions.values()]) {
+        if (child.taskParentId === id) {
+          stopSession(child.id);
+          store.removeRole(child.id);
+        }
+      }
+      store.removeRole(id);
+      emit(null, { type: 'sessions-changed' });
+    }
     else store.remove(id);
   },
   async setSessionModel(id, value) {
@@ -529,6 +701,22 @@ const methods = {
   },
   openDxmEdge, browserStatus, browserOpen, getSettings: () => store.getSettings(), saveSettings,
   getShopSettings: readShopSettings, setShopSettings: writeShopSettings,
+  listShopListings: (envId, options) => listShopListings(envId, options),
+  async pickListingExampleImage(envId, { listingId, sku = null, kind = 'effect', title = '' } = {}) {
+    const folder = shopWorkspaceFolder({ envId });
+    const shopDir = folder ? path.join(getWorkspace(), folder) : getWorkspace();
+    const defaultPath = existsSync(shopDir) ? shopDir : getWorkspace();
+    const selection = await dialog.showOpenDialog(win, {
+      title: kind === 'engraving' ? '选择刻字稿范例图片' : '选择效果图范例图片',
+      defaultPath,
+      properties: ['openFile'],
+      filters: [{ name: '图片', extensions: ['jpg', 'jpeg', 'png', 'webp'] }],
+    });
+    if (selection.canceled || !selection.filePaths?.length) return { canceled: true };
+    const saved = await saveListingExampleImage(envId, { listingId, sku, kind, filePath: selection.filePaths[0], title });
+    return { canceled: false, ...saved };
+  },
+  saveListingExample: (envId, payload) => saveListingExample(envId, payload),
   declareSettingsGet: () => declareSettings.get(),
   declareSettingsSet(input) { const next = declareSettings.set(input); setDeclareSettings(next); return next; },
   declareSettingsReset() { const next = declareSettings.reset(); setDeclareSettings(next); return next; },
@@ -578,12 +766,87 @@ const methods = {
     return result;
   },
   openUpdateDownload: kind => updater.openDownload(kind),
+  async getConnectors(refresh = false) {
+    const clis = await detectClis(refresh === true);
+    const { cliOverrides } = readConnectorsConfig();
+    return {
+      clis,
+      catalog: CLI_CATALOG,
+      presets: API_PRESETS,
+      cliOverrides,
+      apiProviders: listPublicApiProviders(),
+    };
+  },
+  async saveCliConfig({ id, customPath } = {}) {
+    saveCliOverride(id, { customPath });
+    const clis = await detectClis(true);
+    return {
+      ok: true,
+      clis,
+      catalog: CLI_CATALOG,
+      presets: API_PRESETS,
+      cliOverrides: readConnectorsConfig().cliOverrides,
+      apiProviders: listPublicApiProviders(),
+    };
+  },
+  async pickCliPath(id) {
+    const selection = await dialog.showOpenDialog(win, {
+      title: `选择 ${catalogItem(id)?.name || id} 可执行文件`,
+      properties: ['openFile'],
+      ...(process.platform === 'win32' ? { filters: [{ name: '可执行文件', extensions: ['exe', 'cmd', 'bat'] }, { name: '所有文件', extensions: ['*'] }] } : {}),
+    });
+    if (selection.canceled || !selection.filePaths?.length) return { canceled: true };
+    saveCliOverride(id, { customPath: selection.filePaths[0] });
+    const clis = await detectClis(true);
+    return {
+      ok: true,
+      clis,
+      catalog: CLI_CATALOG,
+      presets: API_PRESETS,
+      cliOverrides: readConnectorsConfig().cliOverrides,
+      apiProviders: listPublicApiProviders(),
+    };
+  },
+  installCli: id => launchCliTerminal(id, 'install'),
+  loginCli: id => launchCliTerminal(id, 'login'),
+  async openCliDocs(id) {
+    const item = catalogItem(id);
+    if (!item?.docsUrl || !/^https:\/\//i.test(item.docsUrl)) throw Error('找不到该 CLI 的官方页面');
+    await shell.openExternal(item.docsUrl);
+    return { ok: true, url: item.docsUrl };
+  },
+  async saveApiProvider(input) {
+    const saved = saveApiProvider(input);
+    const clis = await detectClis(true);
+    return {
+      ok: true,
+      provider: saved,
+      clis,
+      catalog: CLI_CATALOG,
+      presets: API_PRESETS,
+      cliOverrides: readConnectorsConfig().cliOverrides,
+      apiProviders: listPublicApiProviders(),
+    };
+  },
+  async deleteApiProvider(id) {
+    deleteApiProvider(id);
+    const clis = await detectClis(true);
+    return {
+      ok: true,
+      clis,
+      catalog: CLI_CATALOG,
+      presets: API_PRESETS,
+      cliOverrides: readConnectorsConfig().cliOverrides,
+      apiProviders: listPublicApiProviders(),
+    };
+  },
+  testApiProvider: input => testApiProviderConnection(input),
 };
 async function createWindow() {
   const rehearsal = process.env.ORDER_ACTION_REHEARSAL === '1';
   const visible = !rehearsal || process.env.ORDER_ACTION_SHOW_INACTIVE === '1';
   win = new BrowserWindow({ show: false, focusable: !rehearsal, width: 1280, height: 850, minWidth: 840, minHeight: 560, title: 'Order Workbench', webPreferences: { preload: preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: false } });
-  if (visible) win.once('ready-to-show', () => { if (!win.isDestroyed()) win.showInactive(); });
+  if (visible) win.once('ready-to-show', () => { if (!win.isDestroyed()) (rehearsal ? win.showInactive() : win.show()); });
   const wc = win.webContents;
   // Apply the desktop restrictions alongside the Vite HTML policy.
   wc.session.webRequest.onHeadersReceived({urls:['file://*/*']}, (details, callback) => {
@@ -614,7 +877,12 @@ async function createWindow() {
 }
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => { if (win && !win.isDestroyed() && (process.env.ORDER_ACTION_REHEARSAL !== '1' || process.env.ORDER_ACTION_SHOW_INACTIVE === '1')) win.showInactive(); });
+  app.on('second-instance', () => {
+    if (!win || win.isDestroyed()) return;
+    const rehearsal = process.env.ORDER_ACTION_REHEARSAL === '1';
+    if (!rehearsal) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+    else if (process.env.ORDER_ACTION_SHOW_INACTIVE === '1') win.showInactive();
+  });
   app.whenReady().then(async () => {
     if (process.platform === 'darwin') {
       Menu.setApplicationMenu(Menu.buildFromTemplate([
@@ -626,6 +894,7 @@ else {
       app.applicationMenu = null;
     }
     updater = createUpdater({ currentVersion: app.getVersion(), openExternal: url => shell.openExternal(url) });
+    configureConnectorsPath(app.getPath('userData'));
     attachments = attachmentStore(app.getPath('userData'),nativeImage);
     store = openStore(app.getPath('userData'),{lookupShop:envId => shopCatalog().find(row => row.envId === envId)});
     declareSettings = openDeclareSettings(app.getPath('userData'));
@@ -680,6 +949,6 @@ else {
     if (BrowserWindow.getAllWindows().length === 0) void createWindow();
     else if (win && !win.isDestroyed()) win.show();
   });
-  app.on('before-quit', () => { clearTimeout(updateTimer); clearInterval(automationTimer); dispatcher?.stop(); for (const controller of running.values()) controller.abort(); });
+  app.on('before-quit', () => { clearTimeout(updateTimer); clearInterval(automationTimer); dispatcher?.stop(); for (const controller of running.values()) controller.abort(); void closeActiveBidiSessions().catch(() => {}); });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 }

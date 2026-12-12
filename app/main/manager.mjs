@@ -64,7 +64,7 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
   isRunning = ()=>false, interrupt = ()=>{}, hasReviewCard = ()=>false }) {
   const queue = [], active = new Set(), pending = new Map(), permissions = new Map();
   const forSession = id => [...pending.values()].filter(p => id === undefined || p.managerId === id || p.childId === id);
-  const children = manager => [...store.sessions.values()].filter(s => s.shop && s.parentId === manager.id && manager.managedShops.includes(s.shop.envId));
+  const children = manager => [...store.sessions.values()].filter(s => s.shop && !s.taskParentId && s.parentId === manager.id && manager.managedShops.includes(s.shop.envId));
   function getManager(id) {
     const manager = store.get(id);
     if (manager.role !== 'manager') throw Error('请选择管家会话');
