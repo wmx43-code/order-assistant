@@ -847,7 +847,7 @@ export function DesignCard({
   mockupJob?: MockupJobSnapshot | null
   mockupRefUpdating?: boolean
   onUpdateStatus: (plan: DesignPlan, status: DesignStatus) => void
-  onDelete: (plan: DesignPlan) => void
+  onDelete?: (plan: DesignPlan) => void
   onOpenFile?: (relPath: string) => void
   onRevealFile?: (relPath: string) => void
   onDiscuss: (plan: DesignPlan) => void
@@ -2558,7 +2558,10 @@ export function DesignCard({
           优化
         </button>
 
-        {confirmDelete ? (
+        {!onDelete ? (
+          <button type="button" className="secondary" disabled={busy || mockupBusy}
+            onClick={() => onUpdateStatus(plan, 'archived')}>不采纳并归档</button>
+        ) : confirmDelete ? (
           <span className="ml-auto flex items-center gap-1">
             <button
               type="button"

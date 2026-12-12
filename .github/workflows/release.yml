@@ -31,7 +31,7 @@ jobs:
           - os: windows-latest
             platform: win
             buildCmd: npm run build:win -- --publish never
-          - os: macos-15-intel
+          - os: macos-26
             platform: mac
             buildCmd: npm run build:mac -- --publish never
     runs-on: ${{ matrix.os }}
@@ -56,8 +56,27 @@ jobs:
             dist/*.yml
             dist/*.blockmap
           if-no-files-found: error
+      # Publish Windows as soon as the tested installer and its update manifest exist.
+      # Delayed macOS runner allocation must not block Windows clients.
+      - name: Publish Windows update
+        if: matrix.platform == 'win' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          tag="$GITHUB_REF_NAME"
+          test -s dist/latest.yml
+          test -s "dist/Order-Workbench-Setup-${tag#v}-x64.exe"
+          files=(dist/*.exe dist/latest.yml dist/*.blockmap)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}" --clobber
+          else
+            gh release create "$tag" "${files[@]}" --verify-tag --title "Order Workbench $tag" --generate-notes
+          fi
 
-  publish:
+  publish-mac:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -65,15 +84,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          name: release-mac
           path: release-artifacts
-          merge-multiple: true
-      - name: Create single unified GitHub Release for Windows & macOS
+      - name: Attach macOS installers and update manifest to the same release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-artifacts/* --clobber
-          else
-            gh release create "$TAG" release-artifacts/* --title "Order Workbench $TAG" --generate-notes
-          fi
+          test -s release-artifacts/latest-mac.yml
+          gh release upload "$GITHUB_REF_NAME" release-artifacts/* --clobber

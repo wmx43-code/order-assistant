@@ -3353,6 +3353,7 @@ export function registerIpc({ handle, notify, sessions }) {
       notes: payload?.notes,
     });
     notify(session.id, { kind: 'design-updated', designId: plan.id }, 0);
+    if (payload?.reviewOnly) return {ok:true,plan};
     const overview = await buildMeishuOverview({ shop });
     return { ok: true, plan, overview };
   });

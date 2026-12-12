@@ -282,6 +282,8 @@ test('管家派单 IPC', async t => {
       });
       assert.equal((await api.listSessions()).find(row=>row.id===manager.id).busy,false);
       const card = await approvalShown.promise;
+      assert.ok((await api.manager.inbox(manager.id)).some(row=>row.childId===artId && row.statusText==='等待授权'));
+      assert.ok(!(await api.manager.inbox(east.id)).some(row=>row.childId===artId));
       await managerTurn(manager.id,async ({call})=>{
         await call('load','load_skill',{name:'manager-status'});
         await call('load-stop','load_skill',{name:'manager-stop'});
@@ -293,6 +295,7 @@ test('管家派单 IPC', async t => {
         assert.equal(stop.stopped,true);
       });
       assert.equal(existsSync(path.join(dir,'North','manager-check.md')),false);
+      assert.ok(!(await api.manager.inbox(manager.id)).some(row=>row.childId===artId && row.statusText==='等待授权'));
     } finally {
       await api.stop(artId);
       await api.managers.setShops(east.id,[]);

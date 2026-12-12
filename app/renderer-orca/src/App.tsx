@@ -172,7 +172,7 @@ export function App({ api }: { api: AgentApi }) {
   useEffect(() => {
     setMenu('')
     setTab(prev => {
-      if (w.managerHome && w.activeRole?.id === 'shipper') return 'home'
+      if (w.managerHome) return 'home'
       if (w.activeRole?.id === 'kefu' && prev === 'kefu-settings') return prev
       return w.activeRole?.panel ?? (hasShop ? (api.getOrderStates ? 'orders' : 'files') : 'home')
     })

@@ -263,6 +263,8 @@ export type Status = {
 }
 export type Item = {
   id: string
+  kind?: 'reply' | 'design'
+  preview?: string
   statusText?: string
   childId?: string
   roleName?: string
@@ -464,7 +466,15 @@ export type AgentApi = {
   runOrderActions?(args: OrderScope & { orderIds: string[]; action: OrderAction }): Promise<void>
   decidePermission?(id: string, decision: string): Promise<unknown>
 
-  manager?: { items(id: string): Promise<Item[]>; onItemsChanged?(fn: () => void): () => void }
+  manager?: {
+    items(id: string): Promise<Item[]>
+    inbox?(id: string): Promise<Item[]>
+    review?(managerId:string,childId:string,id:string,action:string,payload?:unknown): Promise<{
+      card?: import('./KefuCard').KefuReplyCard; plan?: import('./MeishuCard').DesignPlan
+      adsConnected?: boolean; rehearsal?: boolean; message?: string; confirmed?: boolean
+    }>
+    onItemsChanged?(fn: () => void): () => void
+  }
   automations?: {
     create?(managerId: string, row: { title: string; prompt: string; taskKind: Automation['taskKind']; schedule: NonNullable<Automation['schedule']>; scope: { shops: 'all' | string[] } }): Promise<Automation>
     list(id: string): Promise<Automation[]>

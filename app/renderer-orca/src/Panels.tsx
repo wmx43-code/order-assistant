@@ -12,7 +12,6 @@ import {
   FolderOpen,
   House,
   ListChecks,
-  LoaderCircle,
   MessageSquare,
   PanelRightClose,
   Play,
@@ -29,7 +28,7 @@ import type { Workbench } from './useWorkbench'
 import { usePreference } from './usePreference'
 import { OneTimeTask, scheduleLabel } from './OneTimeTask'
 import { ReplyMode } from './ReplyMode'
-import type { Automation, FileEntry, Item, Status } from './api'
+import type { Automation, FileEntry, Status } from './api'
 import { assertSuccess, errorText, label } from './api'
 import { Avatar, IconButton, ResizableSidebar, RightSidebarPanelCard } from './Shell'
 import { Orders } from './Orders'
@@ -61,7 +60,7 @@ export function environment(s: Status) {
 }
 export type Tab = 'home' | 'connectors' | 'chats' | 'files' | 'orders' | 'kefu' | 'kefu-settings' | 'meishu' | 'shop-settings'
 function HomeSection({ name, title, icon, count, action, children }: {
-  name: 'shops' | 'items' | 'automations'
+  name: 'shops' | 'inbox' | 'automations'
   title: string
   icon: ReactNode
   count: number
@@ -95,7 +94,6 @@ function HomeSection({ name, title, icon, count, action, children }: {
 
 function Home({ w, manage }: { w: Workbench; manage: () => void }) {
   const m = w.manager,
-    [items, setItems] = useState<Item[]>([]),
     [automations, setAutomations] = useState<Automation[]>([]),
     [rev, change] = useState(0),
     [running, setRunning] = useState(''),
@@ -106,12 +104,6 @@ function Home({ w, manage }: { w: Workbench; manage: () => void }) {
     if (!id) return
     function load() {
       if (id) {
-        void w.api.manager
-          ?.items(id)
-          .then((r) => {
-            if (live) setItems(r)
-          })
-          .catch(w.report)
         void w.api.automations
           ?.list(id)
           .then((r) => {
@@ -121,11 +113,9 @@ function Home({ w, manage }: { w: Workbench; manage: () => void }) {
       }
     }
     load()
-    const unsub1 = w.api.manager?.onItemsChanged?.(load),
-      unsub2 = w.api.automations?.onChanged?.(load)
+    const unsub2 = w.api.automations?.onChanged?.(load)
     return () => {
       live = false
-      unsub1?.()
       unsub2?.()
     }
   }, [m?.id, w.api, rev, w.report])
@@ -149,10 +139,8 @@ function Home({ w, manage }: { w: Workbench; manage: () => void }) {
       setRunning('')
     }
   }
-  const owned = w.shops.filter((s) => m?.managedShops.includes(s.envId)),
-    sorted = [...items].sort(
-      (a, b) => Number(b.status === 'needs-user') - Number(a.status === 'needs-user'),
-    )
+  const owned = w.shops.filter((s) => m?.managedShops.includes(s.envId))
+  const items=m ? w.inboxRows : []
   return (
     <div className="panel-scroll home">
       <header className="profile">
@@ -196,47 +184,42 @@ function Home({ w, manage }: { w: Workbench; manage: () => void }) {
         </HomeSection>
       )}
       <HomeSection
-        name="items"
-        title="事项"
+        name="inbox"
+        title="待处理事项"
         icon={<ListChecks />}
-        count={sorted.length + w.pending.length + Number(w.working)}
+        count={items.length + w.pending.length}
       >
         {w.pending.map((p) => (
-          <div className="item" key={p.requestId}>
+          <button className="item" key={p.requestId} onClick={()=>w.openManaged('')}>
             <i className="dot amber" />
             <div>
               {p.summary || p.tool}
               <small>等待确认</small>
             </div>
-          </div>
+          </button>
         ))}
-        {sorted.map((item) => (
+        {items.map((item) => (
           <button
-            className="item"
+            className="item inbox-row"
+            aria-current={w.approval?.id===item.id}
             key={item.id}
             disabled={item.childId ? !w.managed.some(s => s.id === item.childId) : !item.shop}
             onClick={() => {
-              if (item.childId) w.openManaged(item.childId)
+              if (item.childId) w.openManaged(item.childId,item)
               else if (item.shop) void w.selectShop(item.shop).catch(w.report)
             }}
           >
-            <i className={`dot ${item.status === 'needs-user' ? 'amber' : 'green'}`} />
+            <i className="dot amber" />
             <span>
-              {item.title}
-              <small>
-                {item.shop && label(item.shop)} · {item.roleName && `${item.roleName} · `}
-                {item.statusText || ({'needs-user':'等待处理',queued:'排队中',running:'工作中',done:'已完成',failed:'失败'} as Record<string,string>)[item.status] || item.status}
-              </small>
+              <strong>{item.roleName} · {item.statusText || '待处理'}</strong>
+              <span>{item.title}</span>
+              {item.preview && <small>{item.preview}</small>}
+              <small>{item.shop && label(w.shops.find(s=>s.envId===item.shop?.envId) || item.shop)}</small>
             </span>
+            <ChevronRight />
           </button>
         ))}
-        {w.working && (
-          <div className="item">
-            <LoaderCircle />
-            正在回复
-          </div>
-        )}
-        {!sorted.length && !w.pending.length && !w.working && (
+        {!items.length && !w.pending.length && (
           <p className="empty-small">
             <CheckCheck />
             暂无待办事项

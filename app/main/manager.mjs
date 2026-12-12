@@ -321,7 +321,8 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
     task.item.status = requests.size ? 'needs-user' : 'running';
     task.item.updatedAt = Date.now(); itemsChanged(task.managerId);
   }
-  return { dispatch, items, members, taskState, assertTarget, stopMember, finishChildTurn, permissionState, busy: id => forSession(id).length > 0,
+  return { dispatch, items, members, taskState, assertTarget, stopMember, finishChildTurn, permissionState,
+    needsPermission:id=>permissions.has(id), busy: id => forSession(id).length > 0,
     shopBusy: envId => [...pending.values()].some(task => task.item.shop.envId === envId),
     stop(id) { for (const p of forSession(id)) p.controller.abort(); } };
 }

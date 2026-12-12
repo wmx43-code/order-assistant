@@ -1610,6 +1610,8 @@ export function createKefuRuntime({ handle, notify, sessions, createChildSession
     return { ...settingsState(target), message: '已保存买家备注' };
   }
 
+  handle('approvalCards',({session})=>(session.kefu?.cards || []).filter(card=>
+    ['pending','unconfirmed','stale'].includes(card.status) && !checking(session,card)));
   handle('snapshot', ({ session }) => {
     if (typeof deps.isShopOpen === 'function') return probeAds(session).then(() => view(session, true));
     return view(session, true);

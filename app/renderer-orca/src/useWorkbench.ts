@@ -4,6 +4,7 @@ import type {
   AgentEvent,
   Attachment,
   BrowserStatus,
+  Item,
   Manager,
   Message,
   Model,
@@ -128,9 +129,14 @@ export function useWorkbench(api: AgentApi) {
   }, [managerHome, sessions])
   const selected = focusedTask && managed.some(s => s.id === focusedTask) ? focusedTask : rootId
   const managerId = selected !== rootId ? rootId : undefined
-  function openManaged(id: string) {
+  const [inbox,setInbox] = useState<{manager:string;rows:Item[]}>()
+  const [reviewId,setReviewId] = useState('')
+  const inboxRows = inbox?.manager===rootId ? inbox.rows : []
+  const approval = managerHome && inboxRows.find(item=>item.id===reviewId && item.childId===selected && item.kind)
+  function openManaged(id: string, item?: Item) {
     if (!managerHome) return
     ++selectionToken.current
+    setReviewId(item?.kind ? item.id : '')
     focusTask(id)
   }
   const [busy, setBusy] = useState<Record<string, boolean>>({}),
@@ -157,6 +163,31 @@ export function useWorkbench(api: AgentApi) {
     activity = useRef<Record<string, number>>({}),
     loaded = useRef(new Set<string>())
   const report = useCallback((e: unknown) => setNotice(errorText(e)), [])
+  const [inboxRevision,reloadInbox] = useState(0)
+  useEffect(()=>{
+    const id=managerHome?.id
+    const manager=api.manager
+    if (!id || !manager) return
+    let live=true, version=0
+    let timer: ReturnType<typeof setTimeout>
+    async function load() {
+      if (!manager || !id) return
+      const token=++version
+      try {
+        const rows=manager.inbox ? await manager.inbox(id) : (await manager.items(id)).filter(r=>r.status==='needs-user')
+        if (live && token===version) {
+          setInbox({manager:id,rows})
+          setReviewId(old=>rows.some(r=>r.id===old) ? old : '')
+        }
+      } catch (err) { if (live && token===version) report(err) }
+    }
+    void load()
+    const off=manager.onItemsChanged?.(()=>{
+      clearTimeout(timer)
+      timer=setTimeout(load,80)
+    })
+    return ()=>{ live=false; clearTimeout(timer); off?.() }
+  },[api,managerHome,report,inboxRevision])
   useEffect(() => {
     if (notice) {
       const t = setTimeout(() => setNotice(''), 6000)
@@ -548,6 +579,7 @@ export function useWorkbench(api: AgentApi) {
   const select = (id: string) => {
     ++selectionToken.current
     focusTask('')
+    setReviewId('')
     selectId(id)
   }
   async function selectShop(shop: Shop, role?: ShopRole) {
@@ -782,6 +814,10 @@ export function useWorkbench(api: AgentApi) {
     managerHome,
     managed,
     openManaged,
+    inboxRows,
+    approval,
+    closeApproval:()=>setReviewId(''),
+    refreshInbox:()=>reloadInbox(n=>n+1),
     rootId,
     managerPending: pending[rootId] || [],
     managerWorking: busy[rootId] ?? sessions.find(s => s.id === rootId)?.busy ?? false,

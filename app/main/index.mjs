@@ -9,6 +9,7 @@ import { attachmentStore, maxFileSize } from './attachments.mjs';
 import { shopFolderName, shopWorkspaceFolder } from '../shops/cache.mjs';
 import { prepareUi } from '../scripts/prepare-ui.mjs';
 import { rolePanelMethods } from './shop-roles.mjs';
+import { managerInboxMethods } from './manager-inbox.mjs';
 import { replyMode } from './kefu-auto.mjs';
 import { orderSkill, runPanelSkill } from './skills/index.mjs';
 import { skillBrowserMethods } from './skills-ipc.mjs';
@@ -103,6 +104,10 @@ function idle(id, dispatched = false) {
   return store.get(id);
 }
 function emit(id, event) {
+  if (id && ['shop-role-update','review-card','review-progress','done','error','permission-request','permission-decided'].includes(event.type)) {
+    const managerId=store?.sessions.get(id)?.parentId;
+    if (managerId) itemsChanged(managerId);
+  }
   if (event.type === 'permission-request' || event.type === 'permission-decided') dispatcher?.permissionState(id,event.type === 'permission-request',event.requestId);
   if (win && !win.isDestroyed()) win.webContents.send('agent:event', { sessionId: id, ...event });
 }
@@ -955,6 +960,7 @@ else {
         return result;
       })});
     Object.assign(methods, rolePanelMethods(store, emit));
+    Object.assign(methods, managerInboxMethods({store,dispatcher,rolePanel:methods.rolePanel}));
     for (const [name, fn] of Object.entries(methods)) ipcMain.handle(`agent:${name}`, (e, ...args) => {
       if (!isTrustedSender(e)) throw Error('未知 IPC 来源');
       return fn(...args);

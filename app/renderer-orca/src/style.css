@@ -1232,6 +1232,25 @@ kbd {
 .panel-row > svg:last-child:not(:first-child) {
   width: 12px;
 }
+.inbox-row { padding: 9px 6px; line-height: 1.55; }
+.inbox-row:hover, .inbox-row[aria-current='true'] { background: var(--soft); }
+.inbox-row > span > * { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.inbox-row > span > strong { font-size: 11px; color: var(--accent); }
+.inbox-row > span > span { font-weight: 550; }
+.inbox-review > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.inbox-review > header button { display: flex; align-items: center; gap: 4px; color: var(--accent); white-space: nowrap; }
+.inbox-review > header svg { width: 14px; }
+.inbox-review > .review-card { width: 100%; max-width: 100%; }
+.inbox-review .review-card > .order-approval {
+  position: sticky;
+  bottom: 0;
+  background: var(--background);
+  border: 1px solid var(--line);
+  box-shadow: 0 -5px 12px var(--background);
+  margin: 0;
+}
+.inbox-review .review-card textarea { min-height: 82px !important; height: 100px; }
+.inbox-review.message-list { padding-top: 18px; gap: 12px; }
 .item small,
 .connector small,
 .automation small {

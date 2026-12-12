@@ -20,6 +20,7 @@ import { NativeChatComposerPrimaryButton, Popover, IconButton } from './Shell'
 import type { ChatLine, Workbench } from './useWorkbench'
 import { approval, BatchChecks, ImageDialog, RichCard } from './Cards'
 import { ManagerReceipt } from './ManagerTasks'
+import { ManagerApproval } from './ManagerApproval'
 import type { CardRenderers, ImagePreview } from './Cards'
 import { groupChatTurns } from './chatGroups'
 import { ActivityTurnView, OrderTurnView } from './ChatActivity'
@@ -149,10 +150,10 @@ export function Chat({ w }: { w: Workbench }) {
     setJump(false)
     setDragging(false)
     follow.current = true
-    scroller.current?.scrollTo(0, scroller.current.scrollHeight)
-  }, [w.selected])
+    scroller.current?.scrollTo(0,w.approval ? 0 : scroller.current.scrollHeight)
+  }, [w.selected,w.approval?.id])
   useEffect(() => {
-    if (follow.current && scroller.current)
+    if (!w.approval && follow.current && scroller.current)
       scroller.current.scrollTop = scroller.current.scrollHeight
   }, [w.messages])
   async function submit(text = draft.trim()) {
@@ -170,6 +171,7 @@ export function Chat({ w }: { w: Workbench }) {
         setDrafts((old) => ({ ...old, [previousId]: emptyDraft, [createdId]: old[previousId] || emptyDraft }))
       })
       if (!accepted) return
+      if (w.approval) w.closeApproval()
       changeDraft(id, (current) => ({
         text: current.text === draft ? '' : current.text,
         files: current.files.filter((file) => !files.includes(file)),
@@ -213,7 +215,13 @@ export function Chat({ w }: { w: Workbench }) {
           setJump(distanceFromEnd > 1)
         }}
       >
-        {!w.messages.length && !isKefuThread ? (
+        {w.approval ? (
+          <ManagerApproval key={w.approval.id} w={w} item={w.approval} discuss={text=>{
+            w.closeApproval()
+            setDraft(text)
+            input.current?.focus()
+          }} />
+        ) : !w.messages.length && !isKefuThread ? (
           <div className="welcome">
             <span className="welcome-icon"><WelcomeIcon /></span>
             <h1>{title}</h1>

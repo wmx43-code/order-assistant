@@ -19,4 +19,4 @@ tools: meishu_capture_trend_snapshot, meishu_analyze_trends, meishu_save_design_
 
 1. 用 `meishu_list_themes` 和 `meishu_list_designs` 检查主题与已有方案，结合本店货物选择有差异的场景。按需参考趋势分析。
 2. 以真实仓库 SKU 调用 `meishu_save_design_plan`，按店铺设计表保存草稿。写清产品组合、定制文字、构图和背景建议，成本按产品表读取。
-3. 依据保存结果回报方案表与路径。不得采纳方案、付费生图、发布商品或发送买家消息。没有合适货物时说明原因。
+3. 依据保存结果回报方案表与路径。草稿会出现在管家右侧「待处理事项」，用户点击后可在中间对话栏采纳、优化或归档。不得代替用户采纳、付费生图、发布商品或发送买家消息。没有合适货物时说明原因。
