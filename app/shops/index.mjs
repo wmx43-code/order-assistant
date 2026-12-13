@@ -1,7 +1,9 @@
 // ADS 店铺数据：检测 → 导入 → 本地缓存 → 刷新再检测（独立模块，第一步）。
-// 数据来源是 AdsPower 中已打开的 Etsy 店铺页面，全程只读：不点击、不输入、不导航、不改 DOM。
+// 检测和刷新只读。仅用户点击「打开订单页并导入」时，可在所选环境新建一个 Etsy 订单标签。
 // 缓存失败原则：任何一次读取失败都不写盘，旧缓存原样保留，并在返回值里给出提醒。
 import { discoverEnvs, envTabs } from '../../lib/ads.mjs';
+import { withBidi } from '../../lib/bidi.mjs';
+import { cdpPageForUrl } from '../../lib/cdp.mjs';
 import { readEtsyShop, readEtsyOrders } from '../../lib/etsy-extract.mjs';
 import {
   CACHE_VERSION, cacheFilePath, defaultCacheDir, emptyCache, readCache, writeCache,
@@ -18,6 +20,13 @@ export {
 
 const DEFAULT_CFG = { ads: {}, etsy: { ordersUrlMatch: '/your/orders/sold' }, dxm: DEFAULT_DXM_OPTIONS };
 const nowIso = () => new Date().toISOString();
+const ordersUrl = 'https://www.etsy.com/your/orders/sold/new';
+
+async function openOrdersTab(env) {
+  if (env.kernel === 'flower') return withBidi(env.bidiPort, session => session.pageForUrl(ordersUrl));
+  if (env.kernel === 'chromium') return cdpPageForUrl(env.cdpPort, ordersUrl);
+  throw Error('暂不支持此 AdsPower 浏览器内核');
+}
 
 function resolveCfg(cfg) {
   return {
@@ -33,6 +42,7 @@ export function defaultBrowserDeps() {
   return {
     discoverEnvs: options => discoverEnvs(options),
     envTabs: env => envTabs(env),
+    openOrdersTab,
     readShop: (cfg, env) => readEtsyShop(cfg, env),
     readOrders: (cfg, env) => readEtsyOrders(cfg, env),
     readShopNames: cfg => readDxmShopNames(cfg),
@@ -62,6 +72,14 @@ function isOrdersTab(tab, cfg) {
     return url.protocol === 'https:'
       && /(^|\.)etsy\.com$/i.test(url.hostname)
       && url.pathname.includes(cfg.etsy.ordersUrlMatch);
+  } catch { return false; }
+}
+
+function isEtsySignIn(tab) {
+  try {
+    const url = new URL(tab.url);
+    return url.protocol === 'https:' && /(^|\.)etsy\.com$/i.test(url.hostname)
+      && /\/(?:signin|sign-in|login|captcha|challenge)(?:\/|$)/i.test(url.pathname);
   } catch { return false; }
 }
 
@@ -122,8 +140,8 @@ function keptShopResult({ key, envId, shopName, displayName, error, oldEntry }) 
   };
 }
 
-// 检测 ADS 环境与店铺（只读）。不会读写本地缓存。
-// options: { cfg?, deps?, refresh? }
+// 检测 ADS 环境与店铺，不读写本地缓存。打开订单页需同时指定所选环境和显式授权。
+// options: { cfg?, deps?, refresh?, onlyEnvId?, openOrdersPage? }
 // 返回 { ok, checkedAt, envCount, shops[], warnings[] }。
 // shops[] 每项：{ key, envId, kernel, pid, shopName, etsyOrdersTab, orderTabCount, readable, error, duplicateEnvIds? }
 export async function detect(options = {}) {
@@ -144,19 +162,31 @@ export async function detect(options = {}) {
   }
   const shops = [];
   for (const env of envs) {
+    if (options.onlyEnvId && env.envId !== options.onlyEnvId) continue;
     const base = { envId: env.envId, kernel: env.kernel || null, pid: env.pid ?? null };
     let tabs;
+    let opened = false;
     try {
       tabs = await browsers.envTabs(env);
+      if (!Array.isArray(tabs)) throw Error('未取得标签页列表，请重新检测');
+      if (options.openOrdersPage === true && options.onlyEnvId && options.onlyEnvId === env.envId &&
+          !tabs.some(tab => isOrdersTab(tab, cfg) || isEtsySignIn(tab))) {
+        opened = true;
+        await browsers.openOrdersTab(env);
+        tabs = await browsers.envTabs(env);
+      }
     } catch (error) {
       shops.push({ ...base, key: null, shopName: null, folder: null, etsyOrdersTab: null, orderTabCount: 0, readable: false,
-        error: `无法读取该环境的标签页：${errorMessage(error)}` });
+        error: (opened ? '无法打开 Etsy 订单页，请在所选环境中检查登录或验证。' : '无法读取该环境的标签页：') + errorMessage(error) });
       continue;
     }
     const orderTabs = (Array.isArray(tabs) ? tabs : []).filter(tab => isOrdersTab(tab, cfg));
     if (orderTabs.length === 0) {
+      const loginRequired = opened || tabs?.some(isEtsySignIn);
       shops.push({ ...base, key: null, shopName: null, folder: null, etsyOrdersTab: null, orderTabCount: 0, readable: false,
-        error: `该环境没有打开 Etsy 订单页（${cfg.etsy.ordersUrlMatch}）` });
+        needsOrdersTab: !loginRequired,
+        error: loginRequired ? '未进入 Etsy 订单页。请在所选环境完成登录或验证，再重新检测。'
+          : '该环境没有打开 Etsy 订单页。可在此环境新开订单页并导入。' });
       continue;
     }
     let shopName = null;
@@ -220,7 +250,8 @@ export async function detect(options = {}) {
     }
   }
   const readable = merged.filter(shop => shop.readable).length;
-  if (readable === 0) warnings.push('没有检测到可读取的 Etsy 店铺页；本地缓存不会被修改');
+  if (readable === 0) warnings.push(merged.length === 1 && merged[0].error
+    ? merged[0].error : '没有检测到可读取的 Etsy 店铺页；本地缓存不会被修改');
   return { ok: readable > 0, checkedAt, envCount: envs.length, shops: merged, warnings };
 }
 
@@ -322,6 +353,10 @@ export async function importOrRefresh(options = {}) {
       || (oldEntry && oldEntry.shopName === shopName ? entryDisplayName(oldEntry) : null)
       || shopName || null;
     const env = envById.get(shop.envId);
+    if (env && shop.pid && env.pid !== shop.pid) {
+      results.push(keptShopResult({ key, envId: shop.envId, shopName, displayName, error: 'AdsPower 环境已重启，请重新检测', oldEntry }));
+      continue;
+    }
     if (!env) {
       const result = keptShopResult({ key, envId: shop.envId, shopName, displayName, error: `ADS 环境 ${shop.envId} 已不可用`, oldEntry });
       results.push(result);
@@ -367,6 +402,11 @@ export async function importOrRefresh(options = {}) {
     const expectedTotal = Math.max(reportedCount ?? -1, maxDisplayed ?? -1);
     const totalShort = expectedTotal >= 0 && readOrders.length < expectedTotal;
     const complete = snapshot.complete === true && !anyPageShort && !totalShort;
+    if (!oldEntry && !complete && !readOrders.length && reportedCount !== 0) {
+      results.push(keptShopResult({ key, envId: shop.envId, shopName, displayName, oldEntry,
+        error: '店铺已识别，但尚未读到订单列表。请等订单页加载完成后重新检测。' }));
+      continue;
+    }
 
     const addedOrderIds = [...readById.keys()].filter(orderId => !previousById.has(orderId));
     const updatedOrderIds = [...readById.entries()]

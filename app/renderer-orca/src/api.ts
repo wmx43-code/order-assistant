@@ -4,6 +4,8 @@ export type Shop = {
   shopName?: string
   name?: string
   readable?: boolean
+  needsOrdersTab?: boolean
+  error?: string
   orderCount?: number
   folder?: string
   fetchedAt?: string
@@ -77,7 +79,9 @@ export type Result = {
   ok?: boolean
   cancelled?: boolean
   message?: string
-  error?: string
+  error?: string | { code?: string; message?: string }
+  warnings?: string[]
+  shops?: Array<{ envId: string; ok: boolean; error?: string; warning?: string }>
   summary?: string
   id?: string
 }
@@ -532,7 +536,7 @@ export type AgentApi = {
   shops?: {
     list(): Promise<Shop[] | { shops: Shop[] }>
     detect?(): Promise<{ shops: Shop[]; warnings?: string[] }>
-    detectAndImport?(envId: string): Promise<Result>
+    detectAndImport?(envId: string, openOrdersPage?: boolean): Promise<Result>
     refresh?(envId: string): Promise<Result>
     remove?(envId: string): Promise<Result>
   }
@@ -557,7 +561,7 @@ export type AgentApi = {
 type LegacyShopApi = {
   shopCacheList?: NonNullable<AgentApi['shops']>['list']
   shopDetect?: () => Promise<Shop[] | { shops: Shop[]; warnings?: string[] }>
-  shopImportOrRefresh?: (args: { envId: string }) => Promise<Result>
+  shopImportOrRefresh?: (args: { envId: string; openOrdersPage?: boolean }) => Promise<Result>
 }
 declare global {
   interface Window {
@@ -578,7 +582,7 @@ export function adaptApi(api: AgentApi & LegacyShopApi): AgentApi {
           const result = await detect()
           return Array.isArray(result) ? { shops: result } : result
         }),
-      detectAndImport: sync && ((envId) => sync({ envId })),
+      detectAndImport: sync && ((envId, openOrdersPage) => sync({ envId, ...(openOrdersPage && { openOrdersPage }) })),
       refresh: sync && ((envId) => sync({ envId })),
     },
   }
@@ -586,9 +590,30 @@ export function adaptApi(api: AgentApi & LegacyShopApi): AgentApi {
 export function label(shop: Shop) {
   return shop.displayName || shop.shopName || shop.name || shop.envId
 }
+export function shopAlreadyImported(shop: Shop, existing: Shop[]) {
+  return existing.some(s => s.envId === shop.envId ||
+    (!!s.shopName && s.shopName.toLowerCase() === shop.shopName?.toLowerCase()))
+}
+export function preferredShop(shops: Shop[], existing: Shop[], previous = '') {
+  const fresh = shops.filter(s => !shopAlreadyImported(s, existing))
+  return fresh.find(s => s.envId === previous) ?? fresh.find(s => s.readable)
+    ?? fresh.find(s => s.needsOrdersTab) ?? fresh[0] ?? shops[0]
+}
+function resultMessage(result: Result) {
+  const error = typeof result.error === 'string' ? result.error : result.error?.message
+  const failed = result.shops?.find(s => !s.ok)
+  return result.message || failed?.error || failed?.warning || error || result.summary || result.warnings?.[0]
+}
+export function assertShopImported(result: Result | undefined, envId: string) {
+  if (!result || result.cancelled) throw Error('未完成店铺导入，请重新检测后重试')
+  const shop = result.shops?.find(s => s.envId === envId)
+  if (result.ok === false || (result.shops ? !shop?.ok : result.ok !== true)) {
+    throw Error(shop?.error || shop?.warning || resultMessage(result) || '未确认所选环境导入成功，请重新检测')
+  }
+}
 export function assertSuccess(result?: Result | void) {
   if (result?.ok === false && !result.cancelled)
-    throw Error(result.message || result.error || result.summary || '操作失败')
+    throw Error(resultMessage(result) || '操作失败')
 }
 export function errorText(error: unknown) {
   const message = error instanceof Error ? error.message : String(error)

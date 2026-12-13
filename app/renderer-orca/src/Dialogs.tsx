@@ -3,7 +3,7 @@ import type { FormEvent, ReactNode } from 'react'
 import { Check, Search, X } from 'lucide-react'
 import type { Workbench } from './useWorkbench'
 import type { Manager, Shop, UpdateStatus } from './api'
-import { assertSuccess, errorText, label } from './api'
+import { assertShopImported, assertSuccess, errorText, label, preferredShop, shopAlreadyImported } from './api'
 import { IconButton } from './Shell'
 import { DeclareSettingsForm } from './DeclareSettingsForm'
 import { LogisticsSettingsForm } from './LogisticsSettingsForm'
@@ -121,8 +121,15 @@ export function EditDialog({
     [ids, setIds] = useState<string[]>(edit ? manager?.managedShops || [] : [])
   const [detected, setDetected] = useState<Shop[]>([]),
     [env, setEnv] = useState(''),
+    [scan, setScan] = useState(0),
+    [scanning, setScanning] = useState(importing),
+    [warnings, setWarnings] = useState(''),
     [loading, setLoading] = useState(importing),
     [error, setError] = useState('')
+  const target = detected.find(s => s.envId === env)
+  const imported = !!target && shopAlreadyImported(target, w.shops)
+  const openOrdersPage = target?.needsOrdersTab === true
+  const canImport = !!env.trim() && !imported && (target?.readable !== false || openOrdersPage)
   const [settingsPage, setSettingsPage] = useState<'general' | 'declare' | 'productSheet' | 'logistics'>('general')
   const [mode, setMode] = useState(w.settings.permissions?.mode || 'ask')
   const [max, setMax] = useState(w.settings.maxSteps || 50),
@@ -163,26 +170,38 @@ export function EditDialog({
   }, [settings, w.api])
   useEffect(() => {
     let live = true
-    if (importing && w.api.shops?.detect)
+    if (importing && w.api.shops?.detect) {
+      setScanning(true)
+      setLoading(true)
+      setWarnings('')
+      setError('')
       void w.api.shops
         .detect()
         .then((res) => {
           if (live) {
-            setDetected(res.shops || [])
-            setEnv(res.shops?.[0]?.envId || '')
-            setError((res.warnings || []).join(' · '))
+            const rows = res.shops || []
+            setDetected(rows)
+            setEnv(previous => preferredShop(rows, w.shops, previous)?.envId || '')
+            setWarnings((res.warnings || []).join(' · '))
           }
         })
-        .catch((e) => live && setError(errorText(e)))
-        .finally(() => live && setLoading(false))
-    else setLoading(false)
+        .catch((e) => {
+          if (!live) return
+          setDetected([])
+          setEnv('')
+          setError(errorText(e))
+        })
+        .finally(() => {
+          if (live) { setScanning(false); setLoading(false) }
+        })
+    } else { setScanning(false); setLoading(false) }
     return () => {
       live = false
     }
-  }, [importing, w.api])
+  }, [importing, w.api, scan])
   async function submit(e: FormEvent) {
     e.preventDefault()
-    if (loading) return
+    if (loading || (importing && !canImport)) return
     setLoading(true)
     setError('')
     try {
@@ -195,16 +214,9 @@ export function EditDialog({
         selected = result.id || ''
       } else if (edit && manager) assertSuccess(await w.api.managers?.setShops?.(manager.id, ids))
       else if (importing) {
-        const detectedShop = detected.find((s) => s.envId === env)
-        if (
-          w.shops.some(
-            (s) =>
-              s.envId === env ||
-              (s.shopName && s.shopName.toLowerCase() === detectedShop?.shopName?.toLowerCase()),
-          )
-        )
-          throw Error('这家店铺已导入')
-        assertSuccess(await w.api.shops?.detectAndImport?.(env))
+        if (!w.api.shops?.detectAndImport) throw Error('店铺导入功能未就绪，请重启应用后再试')
+        if (shopAlreadyImported(target || { envId: env }, w.shops)) throw Error('这家店铺已导入')
+        assertShopImported(await w.api.shops.detectAndImport(env, openOrdersPage), env)
       } else if (kind === 'rename') await w.api.renameSession?.(w.selected, name.trim())
       else if (settings) {
         const lines = (s: string) =>
@@ -307,22 +319,37 @@ export function EditDialog({
           </fieldset>
         )}
         {importing && (
-          <label>
-            AdsPower 环境{loading && <p>正在检测环境…</p>}
-            {w.api.shops?.detect ? (
-              <select value={env} onChange={(e) => setEnv(e.target.value)}>
-                {!detected.length && <option value="">没有检测到可导入的环境</option>}
-                {detected.map((s) => (
-                  <option key={s.envId} value={s.envId}>
-                    {label(s)} · {s.envId}
-                    {w.shops.some((r) => r.envId === s.envId) ? '（已导入）' : ''}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input value={env} onChange={(e) => setEnv(e.target.value)} placeholder="环境 ID" />
-            )}
-          </label>
+          <>
+            <label>
+              AdsPower 环境
+              {w.api.shops?.detect ? (
+                <select disabled={loading} value={env} onChange={(e) => { setEnv(e.target.value); setError('') }}>
+                  {!detected.length && <option value="">{scanning ? '正在检测环境…' : '没有检测到可导入的环境'}</option>}
+                  {detected.map((s) => (
+                    <option key={s.envId} value={s.envId}>
+                      {label(s)}{label(s) !== s.envId && ' · ' + s.envId}
+                      {shopAlreadyImported(s, w.shops) ? '（已导入）' : s.needsOrdersTab ? '（待打开订单页）' : s.readable === false ? '（不可读取）' : ''}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input disabled={loading} value={env} onChange={(e) => setEnv(e.target.value)} placeholder="环境 ID" />
+              )}
+            </label>
+            {w.api.shops?.detect && <div className="actions">
+              <button type="button" disabled={loading} onClick={() => setScan(n => n + 1)}>
+                {scanning ? '检测中…' : '重新检测'}
+              </button>
+              {target && !scanning && <small role="status">
+                {imported ? '已导入，可在店铺列表刷新' : target.readable ? '店铺可读取' : openOrdersPage ? '尚未打开订单页' : '尚未识别店铺'}
+              </small>}
+            </div>}
+            {!scanning && target?.error && !openOrdersPage && <small className="error">{target.error}</small>}
+            {!scanning && openOrdersPage && !imported && <small>
+              点击导入后，将在所选 AdsPower 环境中新开 Etsy 订单页。如需登录或验证，请手动完成后重新检测。
+            </small>}
+            {warnings && warnings !== target?.error && !(target?.error && warnings.startsWith('没有检测到可读取')) && <small>{warnings}</small>}
+          </>
         )}
         {settings && (
           <>
@@ -549,11 +576,11 @@ export function EditDialog({
           <button
             className="primary"
             disabled={
-              loading || ((create || kind === 'rename') && !name.trim()) || (importing && !env)
+              loading || ((create || kind === 'rename') && !name.trim()) || (importing && !canImport)
             }
           >
             {importing ? <Search /> : <Check />}
-            {importing ? '检测并导入' : create ? '创建管家' : '保存'}
+            {importing ? (loading && !scanning ? '正在导入…' : openOrdersPage ? '打开订单页并导入' : '检测并导入') : create ? '创建管家' : '保存'}
           </button>
         </footer>
       </form>

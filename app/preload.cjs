@@ -96,7 +96,7 @@ api.shops = {
   list: () => ipcRenderer.invoke('shops:list'),
   remove: envId => ipcRenderer.invoke('agent:removeShop', envId),
   detect: () => ipcRenderer.invoke('agent:shopDetect'),
-  detectAndImport: envId => ipcRenderer.invoke('shops:detectAndImport', envId),
+  detectAndImport: (envId, openOrdersPage = false) => ipcRenderer.invoke('shops:detectAndImport', { envId, openOrdersPage: openOrdersPage === true }),
   refresh: envId => ipcRenderer.invoke('shops:refresh', envId),
 };
 function subscribe(channel,callback) {

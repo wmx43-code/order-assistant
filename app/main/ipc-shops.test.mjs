@@ -350,6 +350,58 @@ test('shops:refresh 不受去重影响：已有店铺照常刷新', async () => 
   }
 });
 
+test('只在主动导入时为选中环境补订单页，检测/刷新/其他店铺均不打开新页', async t => {
+  const dir = await tempDir();
+  t.after(() => fsp.rm(dir, {recursive:true, force:true}));
+  const handlers = new Map(), opened = [], reads = [];
+  const deps = makeDeps({envs:[env('e1'),env('e2')], shop:{e2:'KitchenShop'}, orders:{e2:snapshot([order(12345)])}});
+  deps.envTabs = async ({ envId }) => {
+    reads.push(envId);
+    return [{url: opened.includes(envId) ? ORDERS_URL + '/new' : 'https://www.etsy.com/your/shops/me/dashboard'}];
+  };
+  deps.openOrdersTab = async ({ envId }) => opened.push(envId);
+  const ipc = registerShopIpc({handle:(name,fn) => handlers.set(name,fn)}, {cacheDir:dir, deps});
+  const detected = await ipc.methods.shopDetect();
+  assert.ok(detected.shops.every(s => !s.readable && s.needsOrdersTab));
+  const payload = {envId:'e2', openOrdersPage:true};
+  assert.equal((await handlers.get(SHOP_IPC_CHANNELS.refresh)({}, payload)).ok,false);
+  const submit = handlers.get(SHOP_IPC_CHANNELS.detectAndImport);
+  assert.equal((await submit({},'e2')).ok,false);
+  assert.deepEqual(opened,[]);
+  reads.length = 0;
+  const result = await submit({},payload);
+  assert.equal(result.ok,true);
+  assert.deepEqual(opened,['e2']);
+  assert.deepEqual(reads,['e2','e2']);
+  assert.equal(readCache({dir}).cache.shops['etsy:KitchenShop'].envId,'e2');
+  assert.equal((await submit({},payload)).duplicate,true);
+  assert.deepEqual(opened,['e2']);
+});
+
+test('已打开订单页时直接复用，遇登录重定向或店铺重复不写入旧缓存', async t => {
+  const dir = await tempDir();
+  t.after(() => fsp.rm(dir,{recursive:true,force:true}));
+  writeCache(seedCache(), {dir});
+  const file = path.join(dir, 'shops-cache.json');
+  const before = fs.readFileSync(file);
+  const deps = makeDeps({envs:[env('e2')],shop:{e2:'ALPHA'}});
+  const handlers = new Map();
+  let url = 'https://www.etsy.com/your/shops/me/dashboard', count = 0;
+  deps.envTabs = async () => [{url}];
+  deps.openOrdersTab = async () => { count++; url = 'https://www.etsy.com/signin'; };
+  registerShopIpc({handle:(name,fn) => handlers.set(name,fn)}, {cacheDir:dir,deps});
+  const submit = () => handlers.get(SHOP_IPC_CHANNELS.detectAndImport)({}, {envId:'e2',openOrdersPage:true});
+  const blocked = await submit();
+  assert.equal(blocked.ok,false);
+  assert.match(blocked.error.message,/登录或验证/);
+  assert.equal((await submit()).ok,false);
+  assert.equal(count,1);
+  url = ORDERS_URL;
+  assert.equal((await submit()).duplicate,true);
+  assert.equal(count,1);
+  assert.deepEqual(fs.readFileSync(file),before);
+});
+
 test('shops:detectAndImport 无重复时正常导入', async () => {
   const dir = await tempDir();
   try {

@@ -14,7 +14,7 @@ const tabs = ['www.dianxiaomi.com/web/order/paid', 'www.etsy.com/your/orders/sol
 
 function browser(t, reply, pages = tabs) {
   const calls = [];
-  t.mock.method(globalThis, 'fetch', async url => ({ ok: true, json: async () => url.endsWith('/version') ? { Browser: 'Edge' } : pages }));
+  t.mock.method(globalThis, 'fetch', async url => ({ ok: true, json: async () => url.endsWith('/version') ? { Browser: 'Edg/123' } : pages }));
   const original = globalThis.WebSocket;
   t.after(() => { globalThis.WebSocket = original; });
   globalThis.WebSocket = class {
@@ -37,6 +37,10 @@ test('后台 Edge 每次连接先恢复，再执行查单、状态列表与详�
       socket.awake = true;
       return true;
     }
+    if (method === 'Emulation.setFocusEmulationEnabled') {
+      assert.equal(params.enabled, true);
+      return true;
+    }
     assert.equal(method, 'Runtime.evaluate');
     assert.ok(socket.awake, '冻结页直接执行查询');
     const expr = params.expression;
@@ -57,7 +61,7 @@ test('后台 Edge 每次连接先恢复，再执行查单、状态列表与详�
 
 test('后台恢复和执行阶段的超时分别报告', async t => {
   let allowWake = false;
-  browser(t, (_, method) => method === 'Page.setWebLifecycleState' && allowWake ? true : undefined);
+  browser(t, (_, method) => allowWake && ['Page.setWebLifecycleState','Emulation.setFocusEmulationEnabled'].includes(method) ? true : undefined);
   const tab = { ws: tabs[0].webSocketDebuggerUrl };
   await assert.rejects(evaluateDxmPage(tab, '1', 20), /恢复店小秘后台标签页超时/);
   allowWake = true;

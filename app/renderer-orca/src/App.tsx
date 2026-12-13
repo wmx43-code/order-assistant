@@ -66,20 +66,21 @@ function BrowserEnvironment({ w, collapsed }: { w: Workbench; collapsed?: boolea
     title={`专用浏览器 · ${detail}`} />
   if (collapsed) return dot
   const missingTabs = browser && (!browser.dxm.tab || !browser.canva.materialsTab || !browser.canva.makeTab)
-  const canOpen = running === false || browserError || (running && missingTabs &&
-    browser.dxm.loggedIn !== false && browser.canva.loggedIn !== false)
+  const canOpen = running === false || browserError || (running && missingTabs)
+  const action = !running ? '打开' : browser?.dxm.tab && browser.canva.loggedIn === false ? '去登录' : '补齐'
   return (
     <section className="browser-environment" aria-label="专用浏览器">
       <div className="browser-heading">
         {dot}专用浏览器
         <small title={browserError || undefined}>{status}</small>
         {canOpen && <button disabled={openingBrowser} onClick={() => void w.openBrowser()}
-          aria-label={running ? '打开并补齐浏览器标签' : '打开专用浏览器'}>打开</button>}
+          aria-label={action === '补齐' ? '打开并补齐浏览器标签' : action + '专用浏览器'}>{action}</button>}
       </div>
+      {browserError && <div className="browser-details"><p role="alert">{browserError}</p></div>}
       {running && browser && <div className="browser-details">
         <span>店小秘 {loginLabel(browser.dxm.loggedIn)}</span>
         <span>Canva {loginLabel(browser.canva.loggedIn)}</span>
-        {!ready && <p>{browser.hint}</p>}
+        {!ready && !browserError && <p>{browser.hint}</p>}
       </div>}
     </section>
   )

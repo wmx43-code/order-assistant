@@ -7,6 +7,7 @@ import { loadConfig, rootDir } from './lib/config.mjs';
 import { listEnvs, discoverEnvs, adsApiStatus } from './lib/ads.mjs';
 import { readEtsyOrders } from './lib/etsy-extract.mjs';
 import { dxmPage, dxmStatus, dxmSnapshot, launchEdge, dxmSearch, compareOrders } from './lib/dxm.mjs';
+import { browserOpen } from './lib/browser.mjs';
 
 const cfg = loadConfig();
 const PUBLIC = path.join(rootDir, 'public');
@@ -118,12 +119,16 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/dxm/status') return json(res, 200, await dxmStatus(cfg));
     if (p === '/api/dxm/snapshot') return json(res, 200, await dxmSnapshot(cfg));
     if (p === '/api/dxm/launch' && req.method === 'POST') {
+      if (process.platform === 'darwin') {
+        const { launched } = await browserOpen(cfg);
+        return json(res, 200, { launched, status: await dxmStatus(cfg) });
+      }
       const st = await dxmStatus(cfg);
       if (st.edgeRunning) {
         await dxmPage(cfg);
         return json(res, 200, { launched: false, reason: 'Edge 已在运行', status: st.dxmTab ? st : await dxmStatus(cfg) });
       }
-      return json(res, 200, launchEdge(cfg));
+      return json(res, 200, await launchEdge(cfg));
     }
     // 在店小秘里按订单号查单（只读）
     if (p === '/api/dxm/search') return json(res, 200, await dxmSearch(cfg, url.searchParams.get('orderId')));

@@ -252,6 +252,7 @@ export function useWorkbench(api: AgentApi) {
       setBrowser(await api.browser.open())
       setBrowserError('')
     } catch (error) {
+      setBrowserError(errorText(error))
       report(error)
     } finally {
       browserOpening.current = false

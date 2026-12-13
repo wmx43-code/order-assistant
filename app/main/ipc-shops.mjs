@@ -111,8 +111,8 @@ function duplicateResult(shopName, displayName) {
 // 导入前检查「这个店铺是否已经有智能体」：缓存里的店铺即视为已有智能体。
 // ① 该 envId 已经导入过（只读本地缓存，不连 ADS）；
 // ② 检测出的店铺名与缓存中任一店铺相同（不同 ADS 环境可能是同一家 Etsy 店）。
-// 命中返回 duplicate 结果；未命中返回 null。只读，不写缓存。
-async function detectDuplicateShop({ cacheDir, envId, cfg, deps, detect, listCachedShops }) {
+// 同一次检测用于查重和导入，避免刚读到的店铺在第二次检测时消失。
+async function checkShopImport({ cacheDir, envId, cfg, deps, detect, listCachedShops, openOrdersPage }) {
   const cached = listCachedShops({ dir: cacheDir }).shops || [];
   if (envId) {
     const byEnv = cached.find(entry => entry.envId === envId);
@@ -125,9 +125,9 @@ async function detectDuplicateShop({ cacheDir, envId, cfg, deps, detect, listCac
   }
   let detection;
   try {
-    detection = await detect({ cfg, deps });
-  } catch {
-    return null; // 检测失败交给 importOrRefresh 返回正常的「读不到」提醒
+    detection = await detect({ cfg, deps, onlyEnvId: envId, openOrdersPage: Boolean(envId && openOrdersPage) });
+  } catch (error) {
+    return { ok: false, message: '无法检测所选 AdsPower 环境。' + error.message };
   }
   const shops = Array.isArray(detection?.shops) ? detection.shops : [];
   // detect() 会把同一店铺的多个环境合并成一条，duplicateEnvIds 里也视为当前 envId。
@@ -143,7 +143,7 @@ async function detectDuplicateShop({ cacheDir, envId, cfg, deps, detect, listCac
       );
     }
   }
-  return null;
+  return { ok: true, detection };
 }
 
 function resolveCacheDir(options) {
@@ -164,16 +164,21 @@ export function registerShopIpc(ipcMain, options = {}) {
   const listCachedShops = options.listCachedShops || (args => listCachedShopsFromDisk(args));
   // 只有「检测并导入」做去重；shops:refresh 不受影响，已有店铺照常刷新。
   const detectAndImport = async payload => {
-    const duplicate = await detectDuplicateShop({
+    const envId = parseEnvId(payload);
+    const checked = await checkShopImport({
       cacheDir,
-      envId: parseEnvId(payload),
+      envId,
+      openOrdersPage: payload?.openOrdersPage === true,
       cfg: options.cfg,
       deps: options.deps,
       detect,
       listCachedShops,
     });
-    if (duplicate) return duplicate;
-    return methods.shopImportOrRefresh(payload);
+    if (!checked.ok) return checked;
+    const { detection } = checked;
+    if (!Array.isArray(detection?.shops)) return methods.shopImportOrRefresh(payload);
+    const importFn = options.importOrRefresh || importOrRefreshShops;
+    return importFn({ cfg: options.cfg, deps: options.deps, dir: cacheDir, envId, detection });
   };
   const handlers = {
     [SHOP_IPC_CHANNELS.list]: methods.shopCacheList,

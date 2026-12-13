@@ -24,7 +24,7 @@ export function cachedShop(envId) {
 
 // 使用专用浏览器默认配置，桌面工具无需打开可能包含 ADS API Key 的工作台 config.json。
 const cfg = { dxm: { cdpPort: 9222,
-  edgePath: defaultEdgePath(),
+  get edgePath() { return defaultEdgePath(); },
   profileDir: defaultEdgeProfileDir(), startUrl: 'https://www.dianxiaomi.com/web/order/paid' } };
 const id = { type: 'string', description: '订单号，或列表返回的本地订单引用' };
 const env = { type: 'string', description: '可选，ads_list_envs 返回的环境 ID' };
