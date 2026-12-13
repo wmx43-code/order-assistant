@@ -542,10 +542,12 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
   const directSampleApproveIds = retrySave ? [retrySave.orderId] :
     ship && ['samples','final'].includes(batch.stage) && !correctInscription ? batchDirectSampleApproveIds(batch, msg) : [];
   const saveSamplesNow = directSampleApproveIds.length > 0;
-  const directShipInSamples = ship && samples && !saveSamplesNow && !correctInscription ? batchDirectShipIds(batch, msg) : [];
-  const submitSavedNow = directShipInSamples.length > 0;
+  // 每单按钮只授权指定的已保存订单，在样品和申请阶段都按明确单号执行。
+  const directShipIds = ship && !saveSamplesNow && !correctInscription && canInterpretOrderReply(batch,msg,history)
+    ? batchDirectShipIds(batch, msg) : [];
+  const submitSavedNow = directShipIds.length > 0;
   const candidates=submitSavedNow
-    ? orders.filter(o=>o.status==='saved' && directShipInSamples.includes(o.orderId))
+    ? orders.filter(o=>o.status==='saved' && directShipIds.includes(o.orderId))
     : saveSamplesNow
       ? orders.filter(o=>o.status==='ready' && directSampleApproveIds.includes(o.orderId))
       : orders.filter(o=>o.status===(ship&&!samples?'saved':'ready'));

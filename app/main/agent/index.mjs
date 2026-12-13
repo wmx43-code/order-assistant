@@ -615,14 +615,15 @@ export async function runTurn({session,settings,signal,event,commitCompaction,lo
     : [];
   const directSampleApprove = batch && actionActive() && canCorrectInscription && canInterpretOrderReply(flow,user,history) &&
     batchDirectSampleApproveIds(flow,user).length > 0;
-  const directShipOrRecheck = batch && actionActive() && canCorrectInscription && canInterpretOrderReply(flow,user,history) && (
-    batchDirectShipIds(flow,user).length > 0 || batchDirectRecheckIds(flow,user).length > 0
-  );
+  const directShipping = batch && actionActive() && canCorrectInscription && canInterpretOrderReply(flow,user,history);
+  const directShip = directShipping && batchDirectShipIds(flow,user).length > 0;
+  const directRecheck = directShipping && batchDirectRecheckIds(flow,user).length > 0;
   if (processReply) activate('shipper-craft-check');
   else if (listingRetry || inscriptionReply || failedRetryIds.length || directSampleApprove) activate('shipper-artwork');
-  else if (directShipOrRecheck) activate('shipper-shipment');
+  else if (directShip) activate('shipper-tracking');
+  else if (directRecheck) activate('shipper-logistics');
   else if (startFlow || confirmed) activate(orderSkill(flow));
-  if (batch && (startFlow || confirmed || inscriptionReply || processReply || listingRetry || failedRetryIds.length || directSampleApprove || directShipOrRecheck)) {
+  if (batch && (startFlow || confirmed || inscriptionReply || processReply || listingRetry || failedRetryIds.length || directSampleApprove || directShip || directRecheck)) {
     return runBatchFlow(failedRetryIds.length ? { retryOrderIds: failedRetryIds } : undefined);
   }
 

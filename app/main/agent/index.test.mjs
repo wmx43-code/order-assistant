@@ -335,6 +335,27 @@ test('刻字自审用当前模型读取规则和解析结果，澄清只读本�
   assert.equal(models,2);
 });
 
+test('发货按钮、指定订单与重新核对走已注册的业务技能，不请求模型解释', async t => {
+  const batchModule = new URL('../../tools/order-batch.mjs',import.meta.url).href;
+  const {chat}=await fixture(t,'shipment-buttons',{
+    '../manager-scope.mjs':`export const scopedOrderTools=()=>()=>{};
+      export async function checkActionOrders(){return {};}`,
+    '../../tools/order-batch.mjs':`export * from ${JSON.stringify(batchModule)};
+      export async function runOrderBatch({event}) {event({type:'batch-entered'});}`,
+  });
+  globalThis.agentChatModel=async()=>{throw Error('不应调用模型');};
+  for (const [text,skill] of [['确认申请运单号','shipper-tracking'],['#123456 申请运单号','shipper-tracking'],
+    ['都申请','shipper-tracking'],['#123456 重新核对','shipper-logistics'],['重新核对','shipper-logistics']]) {
+    const events=[];
+    const orderAction={kind:'batch',action:'ship',stage:'final',askedIn:'prior',orders:[
+      {orderId:'123456',status:'saved'},{orderId:'123457',status:'saved'},
+    ]};
+    await chat(text,{shopRole:'shipper',orderAction,event:e=>events.push(e)});
+    assert.equal(events.find(e=>e.type==='tool-call'&&e.name==='load_skill')?.args.name,skill,text);
+    assert.equal(events.filter(e=>e.type==='batch-entered').length,1,text);
+  }
+});
+
 test('物流 skill 只会在批准后重新核对指定订单，申请运单号仍待确认', async t => {
   const batchModule = new URL('../../tools/order-batch.mjs',import.meta.url).href;
   const {chat} = await fixture(t,'logistics-skill',{

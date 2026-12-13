@@ -594,6 +594,31 @@ test('只有本轮样品同意保存；不能引用记录、复用旧确认或�
   }
 });
 
+test('最终确认按钮按指定订单或全部已保存订单申请，未核对订单和已停止批次不提交', async t => {
+  t.after(()=>{ delete globalThis.batchShipCalls; delete globalThis.batchShipResult; });
+  globalThis.batchShipResult={summary:{stage:'done',message:'测试已受理'}};
+  for(const [text,expected] of [['#123456 申请运单号',['123456']],['确认申请运单号',['123456','123457']]]) {
+    globalThis.batchShipCalls=[];
+    const batch=shipBatch(['123456','123457','123458']);
+    batch.stage='final';
+    batch.askedIn='prior';
+    for(const o of batch.orders) {
+      o.stage='final';
+      o.status=o.orderId==='123458'?'shipment-check':'saved';
+    }
+    const run=()=>runOrderBatch({batch,history:[{role:'user',id:'btn',text}],signal:new AbortController().signal,
+      event:()=>{},interpretReview:async()=>{throw Error('指定申请不应由模型选择单号');}});
+    await run();
+    assert.deepEqual(globalThis.batchShipCalls,expected);
+    assert.equal(batch.orders[1].status,expected.length===1?'saved':'done');
+    assert.equal(batch.orders[2].status,'shipment-check');
+    batch.stoppedAt=Date.now();
+    batch.orders[0].status='saved';
+    await run();
+    assert.deepEqual(globalThis.batchShipCalls,expected);
+  }
+});
+
 test('演练申请不算已申请，真实成功才记完成', async t => {
   t.after(() => { delete globalThis.batchShipCalls; delete globalThis.batchShipResult; });
   globalThis.batchShipCalls = [];
