@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { discoverEnvs } from '../../lib/ads.mjs';
+import { dedicatedPort } from '../../lib/dedicated-port.mjs';
 import { withBidi } from '../../lib/bidi.mjs';
 import { cdpPageForUrl, cdpPages, withCdp, evalResult } from '../../lib/cdp.mjs';
 import { pageKey } from '../../lib/page-url.mjs';
@@ -58,7 +59,7 @@ function pageAction(op, args) {
   return meta;
 }
 async function adapter(args, references) {
-  let port=9222, bidi=false, envId;
+  let port=dedicatedPort, bidi=false, envId;
   if(args.browser==='ads') {
     const envs=await discoverEnvs();
     const env=args.envId ? envs.find(e=>e.envId===args.envId) : envs.length===1 ? envs[0] : null;

@@ -34,6 +34,12 @@ nsis:
   uninstallDisplayName: Order Workbench
 mac:
   icon: resources/icon.png
+  extraResources:
+    - from: dist/personal-source
+      to: personal-source
+      filter:
+        - "**/*"
+        - ".github/scripts/mac-zip.mjs"
   category: public.app-category.productivity
   # Personal builds use an ad-hoc signature. This seals the bundle, without Apple notarization.
   identity: "-"

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { defaultEdgePath, defaultEdgeProfileDir } from '../../lib/config.mjs';
+import { dedicatedPort } from '../../lib/dedicated-port.mjs';
 import { readDxmOrderDetail, readDxmShop } from '../../lib/dxm-shop.mjs';
 import { dxmStatus, decodeEntities, packageStatus, compareOrders } from '../../lib/dxm.mjs';
 import { discoverEnvs } from '../../lib/ads.mjs';
@@ -23,7 +24,7 @@ export function cachedShop(envId) {
 }
 
 // 使用专用浏览器默认配置，桌面工具无需打开可能包含 ADS API Key 的工作台 config.json。
-const cfg = { dxm: { cdpPort: 9222,
+const cfg = { dxm: { get cdpPort() { return dedicatedPort; }, autoPort: process.platform === 'darwin',
   get edgePath() { return defaultEdgePath(); },
   get profileDir() { return defaultEdgeProfileDir(process.platform, process.env, this.edgePath); },
   startUrl: 'https://www.dianxiaomi.com/web/order/paid' } };
@@ -174,14 +175,28 @@ export async function etsyOrder(envId, orderId, signal, { discoverAds } = {}) {
 }
 
 async function statusDxm() { const s = await dxmStatus(cfg); return { edgeRunning: s.edgeRunning, loggedIn: s.loggedIn, url: s.dxmTab?.url || '', detail: s.error || s.hint || '' }; }
+export function macAdsStatus(shops, openEnvs) {
+  const open = new Set(openEnvs.map(e => e.envId));
+  const imported = shops.filter(s => open.has(s.envId)).length;
+  const detail = !open.size ? '没有检测到已打开的店铺环境，请在 AdsPower 中打开店铺'
+    : imported ? `检测到 ${open.size} 个环境，其中 ${imported} 个已导入`
+    : `检测到 ${open.size} 个环境，请点击「导入店铺」`;
+  return { source:'ads-processes', ok:open.size > 0, detail };
+}
+
 export async function getStatus() {
+  const currentBrowser = cfg.dxm.autoPort ? browserStatus().catch(() => null) : null;
   let ads;
   try {
     const { shops, warnings } = listCachedShops({dir:shopCacheDir});
     const envs = shops.map(({envId, shopName, kernel}) => ({envId, shopName, kernel}));
     ads = {source:'shop-cache', ok:envs.length > 0, envs,
       detail:warnings[0] || (envs.length ? `已缓存 ${envs.length} 家店铺` : '尚未导入店铺，请点击检测环境')};
+    if (process.platform === 'darwin') ads = {...ads, ...macAdsStatus(envs, await discoverEnvs())};
   } catch (error) { ads = {source:'shop-cache', ok:false, envs:[], detail:error.message}; }
+  const browser = await currentBrowser;
+  if (browser) return { ads, dxm:{edgeRunning:browser.edge.running, loggedIn:browser.dxm.loggedIn,
+    detail:browser.dxm.tab ? '' : browser.edge.running ? '请补齐店小秘页面' : '请打开专用浏览器'} };
   return { ads, dxm:await statusDxm() };
 }
 async function findShopPackages(shop, orderId) {
@@ -404,7 +419,8 @@ export function getOrderDetail({ orderId, envId } = {}) {
   });
 }
 
-export const browserStatus = () => readBrowserStatus(cfg);
+let statusProbe;
+export const browserStatus = () => statusProbe ||= readBrowserStatus(cfg).finally(() => { statusProbe = null; });
 const openBrowserSerial = () => serial(() => openBrowser(cfg));
 export const browserOpen = openBrowserSerial;
 export function openDxmEdge() {

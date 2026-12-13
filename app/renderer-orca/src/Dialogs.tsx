@@ -95,6 +95,50 @@ export function DeleteDialog({ target, w, close }: { target: DeleteTarget; w: Wo
   </Dialog>
 }
 
+// Keep the same operation if the settings dialog is closed and reopened mid-build.
+type SigningResult = { message: string; failed?: boolean }
+let pendingMacBuild: Promise<SigningResult> | null = null
+
+function MacSigning({ build, installing }: { build: () => Promise<{ cancelled: boolean }>; installing: boolean }) {
+  const [task, setTask] = useState(() => pendingMacBuild)
+  const [result, setResult] = useState<SigningResult>()
+  useEffect(() => {
+    if (!task) return
+    let live = true
+    void task.then(next => {
+      if (!live) return
+      setResult(next)
+      setTask(null)
+    })
+    return () => { live = false }
+  }, [task])
+
+  function start() {
+    if (pendingMacBuild || task || installing) return
+    pendingMacBuild = Promise.resolve().then(() => build())
+      .then(({ cancelled }) => ({
+        message: cancelled ? '已取消授权，未开始构建。' : '已完成本机签名和验证。请在访达中查看新副本。',
+      }))
+      .catch(error => ({ failed: true, message: '配置本机签名失败。' + errorText(error) }))
+      .finally(() => { pendingMacBuild = null })
+    setTask(pendingMacBuild)
+  }
+  return (
+    <>
+      <p id="mac-signing-info"><small>
+        允许后将下载依赖，在本机编译新副本并进行临时签名和验证。无需管理员权限，不覆盖旧版。新副本仅供个人使用，未经 Apple 公证。
+      </small></p>
+      <div className="actions">
+        <button type="button" aria-describedby="mac-signing-info" disabled={!!task || installing} onClick={start}>
+          {task ? '正在配置本机签名…' : '配置本机签名'}
+        </button>
+        {task ? <small role="status">请在 Mac 弹窗中确认，授权后构建可能需要几分钟。</small>
+          : result && <small role={result.failed ? 'alert' : 'status'} className={result.failed ? 'error' : undefined}>{result.message}</small>}
+      </div>
+    </>
+  )
+}
+
 export function EditDialog({
   kind,
   w,
@@ -560,6 +604,9 @@ export function EditDialog({
                     查看发布页
                   </button>
                 </div>
+                {w.api.updater.buildLocalMac && (
+                  <MacSigning build={w.api.updater.buildLocalMac} installing={update?.stage === 'installing'} />
+                )}
               </fieldset>
             )}
           </>

@@ -6,10 +6,11 @@ import { defaultCacheDir, entryDisplayName, findCachedShop } from './cache.mjs';
 import { readListingExamples, readListingExampleImages } from './shop-settings.mjs';
 import { readShopCanvaProject } from '../../lib/shop-canva-project.mjs';
 import { readDxmShopListings } from '../../lib/dxm-shop.mjs';
+import { dedicatedPort } from '../../lib/dedicated-port.mjs';
 import { cdpAlive } from '../../lib/cdp.mjs';
 import { etsyListingId } from '../../lib/order-artwork.mjs';
 
-const DEFAULT_DXM_CFG = { dxm: { cdpPort: 9222 } };
+const DEFAULT_DXM_CFG = { dxm: { get cdpPort() { return dedicatedPort; } } };
 
 function envHash(envId) {
   return createHash('sha256').update(String(envId)).digest('hex');
@@ -159,10 +160,10 @@ export async function listShopListings(envId, { refresh = false, cfg = DEFAULT_D
     }
   }
 
-  // 4. Live DXM refresh when requested or when no local catalog exists yet and Edge 9222 is alive
+  // 4. Refresh on request or if no local catalog exists and the dedicated browser is running.
   const isAlive = deps.cdpAlive || cdpAlive;
   const readDxm = deps.readDxmShopListings || readDxmShopListings;
-  const shouldFetchLive = Boolean(shopName) && (refresh || (!cachedCatalog && await isAlive(cfg?.dxm?.cdpPort || 9222).catch(() => false)));
+  const shouldFetchLive = Boolean(shopName) && (refresh || (!cachedCatalog && await isAlive(cfg?.dxm?.cdpPort || dedicatedPort).catch(() => false)));
   if (shouldFetchLive) {
     try {
       const live = await readDxm(cfg, shopName, { envId });

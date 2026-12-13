@@ -3,10 +3,11 @@
 // 只读店铺名，不读订单、不点按、不导航、不修改任何数据；不读取或保存 cookie / 登录信息。
 // 店小秘不可用（Edge 没开、没登录、接口失败）时不抛给调用方当致命错误：调用方捕获后退回 Etsy 店铺名。
 import { dxmOrderPage, evaluateDxmPage } from '../../lib/dxm.mjs';
+import { dedicatedPort } from '../../lib/dedicated-port.mjs';
 
 // 只用到端口和默认页地址；与 app/tools/order-actions.mjs 的专用浏览器一致。
 export const DEFAULT_DXM_OPTIONS = Object.freeze({
-  cdpPort: 9222,
+  get cdpPort() { return dedicatedPort; },
   startUrl: 'https://www.dianxiaomi.com/web/order/paid',
 });
 

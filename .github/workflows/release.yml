@@ -45,7 +45,9 @@ jobs:
       - run: npm ci
       - name: Check Mac browser launch, tab recovery and update preflight
         if: matrix.platform == 'mac'
-        run: node --test lib/edge-launch.test.mjs lib/browser.test.mjs app/main/updater.test.mjs app/main/mac-update-network.test.mjs app/main/mac-resume.test.mjs lib/ads.test.mjs lib/etsy-extract.test.mjs app/main/ipc-shops.test.mjs
+        run: |
+          /bin/bash .github/scripts/check-personal-approval.sh
+          node --test lib/edge-launch.test.mjs lib/browser.test.mjs lib/mac-browser.test.mjs app/main/mac-personal.test.mjs app/main/updater.test.mjs app/main/mac-update-network.test.mjs app/main/mac-resume.test.mjs lib/ads.test.mjs lib/etsy-extract.test.mjs app/main/ipc-shops.test.mjs
       - name: Locate Google Chrome on the Mac runner
         if: matrix.platform == 'mac'
         id: chrome

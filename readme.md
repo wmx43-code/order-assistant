@@ -15,7 +15,9 @@ Mac 自用版使用临时签名（ad hoc），可检查应用文件是否完整�
 
 ### 在自己的 Mac 上构建
 
-没有 Developer ID 时，可以直接在自己的 Mac 上从源码构建。请先安装 Node.js 22.12 或更新版本和 npm。从本仓库的发布页下载 `Order-Workbench-Mac-Source.zip`，在「下载」中解压。核对来源和脚本后，打开终端运行以下命令。
+请先准备 Node.js 22.12 或更新版本和 npm。Mac 工作台能启动时，打开「设置 → 版本与更新 → 配置本机签名」，确认弹窗中列出的操作后点击「允许构建并签名」。工作台会先核验应用，再使用包内源码构建新副本。点击「取消」或无法显示确认框时不会开始构建。
+
+若应用在首次启动前已被系统拦截，请停止使用被拦截的副本。从本仓库的发布页下载 `Order-Workbench-Mac-Source.zip`，在「下载」中解压。核对来源和脚本后，在终端执行以下命令即可调出同一个确认框。
 
 ```bash
 /bin/bash "$HOME/Downloads/Order-Workbench-Mac/scripts/build-mac-local.sh"

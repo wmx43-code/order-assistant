@@ -40,6 +40,17 @@ function run(cmd, args, cwd = process.cwd()) {
 }
 mkdirSync(output, { recursive: true });
 
+// Seal the exact build inputs in Resources so the settings button never
+// downloads or executes an unverified installer script.
+const inputs = ['app','lib','resources/icon.png','package.json','package-lock.json',
+  'electron-builder.yml','electron.vite.config.mjs','.github/scripts/mac-zip.mjs','scripts/build-mac-local.sh'];
+for (const item of inputs) {
+  cpSync(item, join(output,'personal-source',item), {
+    recursive: true,
+    filter: source => !/(^|\/)(node_modules|\.env(?:\..*)?|\.git|\.DS_Store|dist|out)(\/|$)/.test(source),
+  });
+}
+
 function verifyBundle(app,arch) {
   const contents=join(app,'Contents');
   const res=join(contents,'Resources');
@@ -66,6 +77,10 @@ function verifyBundle(app,arch) {
     assert(description.includes(arch==='arm64' ? 'arm64' : 'x86_64'),description);
   }
   const archive=join(res,'app.asar');
+  for (const item of inputs.filter(file => file.includes('.'))) {
+    assert(readFileSync(join(res,'personal-source',item)).equals(readFileSync(item)), 'Missing personal build input ' + item);
+  }
+  assert(readFileSync(join(res,'personal-source','app/main/index.mjs')).equals(readFileSync('app/main/index.mjs')));
   const digest=createHash('sha256').update(getRawHeader(archive).headerString).digest('hex');
   assert.equal(info.ElectronAsarIntegrity['Resources/app.asar'].hash,digest);
   const appPkg=JSON.parse(extractFile(archive,'package.json'));

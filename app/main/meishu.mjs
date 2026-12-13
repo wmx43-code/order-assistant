@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { dedicatedPort } from '../../lib/dedicated-port.mjs';
 import {
   findSheetMatches,
   loadProductSheet,
@@ -938,7 +939,7 @@ async function syncWeeklySales(shop) {
   const merchant = shopMerchant(shop);
   if (!merchant) throw Error('缺少当前店铺名，无法核对店小秘店铺');
   const sales = await (runtimeConfig.salesReader || readDxmWeeklySales)({
-    dxm: { cdpPort: runtimeConfig.cdpPort ?? 9222, startUrl: 'https://www.dianxiaomi.com/web/order/paid' },
+    dxm: { cdpPort: runtimeConfig.cdpPort ?? dedicatedPort, startUrl: 'https://www.dianxiaomi.com/web/order/paid' },
     envId: resolveShopEnvId(shop),
   }, merchant, nowDate());
   writeJsonAtomic(salesCachePath(shop), { merchant, sales });

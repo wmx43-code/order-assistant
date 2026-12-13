@@ -468,6 +468,7 @@ export type AgentApi = {
     cancelDownload?(): Promise<UpdateStatus>
     install?(): Promise<{ ok: boolean; mode?: string; path?: string }>
     updateAndRestart?(): Promise<{ ok: boolean; mode?: string }>
+    buildLocalMac?(): Promise<{ cancelled: boolean }>
     openDownload(kind?: 'asset' | 'release'): Promise<{ ok: boolean; url: string }>
   }
   getOrderStates?(scope: OrderScope): Promise<OrderList>

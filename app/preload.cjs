@@ -66,6 +66,9 @@ api.updater = {
   updateAndRestart: () => ipcRenderer.invoke('agent:updateAndRestart'),
   openDownload: kind => ipcRenderer.invoke('agent:openUpdateDownload', kind),
 };
+if (typeof process !== 'undefined' && process.platform === 'darwin') {
+  api.updater.buildLocalMac = () => ipcRenderer.invoke('agent:buildLocalMac');
+}
 api.connectors = {
   get: refresh => ipcRenderer.invoke('agent:getConnectors', refresh),
   saveCliConfig: payload => ipcRenderer.invoke('agent:saveCliConfig', payload),

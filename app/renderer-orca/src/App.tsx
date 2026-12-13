@@ -77,6 +77,8 @@ function BrowserEnvironment({ w, collapsed }: { w: Workbench; collapsed?: boolea
           aria-label={action === '补齐' ? '打开并补齐浏览器标签' : action + '专用浏览器'}>{action}</button>}
       </div>
       {browserError && <div className="browser-details"><p role="alert">{browserError}</p></div>}
+      {!running && !browserError && browser?.hint && browser.hint !== '专用浏览器未打开' &&
+        <div className="browser-details"><p>{browser.hint}</p></div>}
       {running && browser && <div className="browser-details">
         <span>店小秘 {loginLabel(browser.dxm.loggedIn)}</span>
         <span>Canva {loginLabel(browser.canva.loggedIn)}</span>

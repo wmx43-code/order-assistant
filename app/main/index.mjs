@@ -51,6 +51,8 @@ import { listWorkspace, workspacePath } from './workspace.mjs';
 import { configureOrderCache, getOrderDetail, getOrderStates, getStatus, openDxmEdge, browserStatus, browserOpen, serial } from '../tools/orders-tools.mjs';
 import { createUpdater, startUpdateChecks } from './updater.mjs';
 import { macUpdateFetch } from './mac-update-network.mjs';
+import { macPersonalBuilder } from './mac-personal.mjs';
+import { dedicatedPort } from '../../lib/dedicated-port.mjs';
 import { captionColors, windowChrome } from './window-bar.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -612,6 +614,7 @@ async function generatedImageAction(id,callId,action) {
   if (!format) throw Error('图片文件无效');
   return `data:${format.mimeType};base64,${bytes.toString('base64')}`;
 }
+const buildLocalMac = macPersonalBuilder({packaged: app.isPackaged});
 const methods = {
   setCaptionTheme(dark) {
     if (process.platform === 'win32') win.setTitleBarOverlay(captionColors(dark === true));
@@ -789,7 +792,7 @@ const methods = {
   async logisticsProviders(orderId) {
     const id = String(orderId || '').trim();
     if (!/^\d{5,30}$/.test(id)) throw Error('请提供待处理订单号后再读取物流方式');
-    const found = await dxmSearch({ dxm: { cdpPort: 9222 } }, id);
+    const found = await dxmSearch({ dxm: { cdpPort: dedicatedPort } }, id);
     const pkg = (found.packages || []).find(row => row && (row.idStr || row.id));
     if (!pkg) throw Error('没有读到这个订单的包裹，请直接填写物流方式');
     const packageId = String(pkg.idStr || pkg.id);
@@ -823,6 +826,10 @@ const methods = {
     return saveSettings({workspaceDir:selected.filePaths[0]}).workspaceDir;
   },
   getUpdateStatus: () => updater.status(),
+  buildLocalMac() {
+    if (updater.status().stage === 'installing') throw Error('正在安装应用更新，请在重启后配置本机签名。');
+    return buildLocalMac();
+  },
   async checkUpdate() {
     const result = await updater.check();
     if (result.hasUpdate) emit(null, { type: 'update-available', update: result });

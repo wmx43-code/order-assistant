@@ -14,6 +14,16 @@ const entries = ['North', 'South'].map(shopName => ({
 }));
 let tools, scopedOrderTools, dir, hooks;
 
+test('Mac 环境状态区分运行中的 AdsPower 环境和缓存，不返回进程参数或本机目录', () => {
+  const active = [{envId:'north', profileDir:'sensitive', bidiPort:60762}];
+  assert.equal(tools.macAdsStatus(entries, []).ok, false);
+  const first = tools.macAdsStatus([], active);
+  assert.equal(first.ok, true);
+  assert.match(first.detail, /检测到 1 个环境.*导入店铺/);
+  assert.doesNotMatch(JSON.stringify(first), /north|sensitive|60762/);
+  assert.match(tools.macAdsStatus(entries,active).detail, /1 个已导入/);
+});
+
 before(async () => {
   hooks = registerHooks({resolve(spec, ctx, next) {
     const original = next(spec, ctx);

@@ -1,4 +1,5 @@
 import { packageStatus } from '../../lib/dxm.mjs';
+import { dedicatedPort } from '../../lib/dedicated-port.mjs';
 
 // 仓库组「移入待打单」只走店小秘的单笔接口：页面行按钮也是这个调用
 // （POST /api/package/moveAllocated.json，表单 {packageId}，返回 code == 0 即成功）。
@@ -6,7 +7,7 @@ import { packageStatus } from '../../lib/dxm.mjs';
 const MOVE_ENDPOINT = '/api/package/moveAllocated.json';
 const REHEARSAL_MESSAGE = '演练在最终确认前结束，禁止向店小秘提交';
 const MAX_ORDERS = 100;
-const cfg = { dxm: { cdpPort: 9222 } };
+const cfg = { dxm: { get cdpPort() { return dedicatedPort; } } };
 
 function orderIdsOf(value) {
   if (!Array.isArray(value) || !value.length) throw Error('请选择要移入待打单的订单');

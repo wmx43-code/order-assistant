@@ -5,6 +5,7 @@ import { verifyPrintJpeg } from '../../lib/print-jpeg.mjs';
 import { orderArtworkFolderName, orderArtworkPath, withinWorkspace } from '../main/workspace.mjs';
 import { etsyOrder, getOrderDetail, resolveArtworkOrder } from './orders-tools.mjs';
 import { discoverEnvs } from '../../lib/ads.mjs';
+import { dedicatedPort } from '../../lib/dedicated-port.mjs';
 import { dxmOrderPage, dxmSearch, evaluateDxmPage, formatPreShipSummary, preShipCompare } from '../../lib/dxm.mjs';
 import { applyCountryLogistics, getActiveLogisticsSettings, logisticsSummary, packageKey } from '../main/logistics-settings.mjs';
 import { activePackages, reconcileAudit, submitPackageForm } from '../../lib/dxm-actions.mjs';
@@ -22,7 +23,7 @@ import { artworkProcessQuestion, artworkProcessReply, shipmentProcessReview } fr
 import { findSheetMatches, loadProductSheet } from '../sku/product-sheet.mjs';
 import { normalizeListingImageKey } from './batch-planner.mjs';
 
-const cfg={dxm:{cdpPort:9222}};
+const cfg={dxm:{get cdpPort(){return dedicatedPort;}}};
 const active=new Set();
 const lockQueues=new Map();
 const listingCache=new WeakMap();
