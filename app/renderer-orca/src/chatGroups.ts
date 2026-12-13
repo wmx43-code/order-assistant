@@ -1,7 +1,7 @@
 import type { ChatLine } from './useWorkbench'
 
 export type OrderBoxStatus = 'running' | 'ready' | 'waiting' | 'failed' | 'done'
-export type OrderPendingAction = 'inscription' | 'process' | 'retry' | 'sample' | 'ship' | 'missing-style' | 'failed' | 'retry-jpg' | 'retry-canva'
+export type OrderPendingAction = 'inscription' | 'process' | 'retry' | 'sample' | 'ship' | 'missing-style' | 'failed' | 'retry-jpg' | 'retry-canva' | 'verify-canva' | 'recheck'
 
 export type OrderBoxEntry =
   | { kind: 'progress'; id: string; text: string }
@@ -198,7 +198,11 @@ function inferStatus(box: OrderBox, active: boolean): { status: OrderBoxStatus; 
       continue
     }
     // Detail entries determine authoritative status
-    if (/^素材加载待重试/.test(clean)) {
+    if (/^Canva 待验证/.test(clean)) {
+      status = 'waiting'
+      statusText = 'Canva 待验证'
+      pendingAction = /^Canva 待验证（保存 JPG）/.test(clean) ? 'retry-jpg' : 'verify-canva'
+    } else if (/^素材加载待重试/.test(clean)) {
       status = 'waiting'
       statusText = '素材加载待重试'
       pendingAction = 'retry-canva'
@@ -236,7 +240,7 @@ function inferStatus(box: OrderBox, active: boolean): { status: OrderBoxStatus; 
     } else if (/待补齐核对/.test(clean)) {
       status = 'waiting'
       statusText = '待补齐核对'
-      pendingAction = 'ship'
+      pendingAction = 'recheck'
     } else if (/Etsy Font .* 对应 Canva/.test(clean)) {
       status = 'ready'
       statusText = box.previewCount > 0 ? `已出图 · ${box.previewCount} 张预览` : '已生成预览'
@@ -435,7 +439,7 @@ function buildOrderTurn(id: string, user: ChatLine | undefined, responses: ChatL
               ? 'warning'
               : /^失败[：:]/.test(clean)
                 ? 'error'
-                : /(?:待确认|等待重试|素材加载待重试|人机验证|待补齐核对)/.test(clean)
+                : /(?:待确认|等待重试|素材加载待重试|Canva 待验证|人机验证|待补齐核对)/.test(clean)
                   ? 'warning'
                   : 'normal'
             box.entries.push({ kind: 'detail', id: nextId('detail'), text: para, tone })

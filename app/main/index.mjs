@@ -52,6 +52,7 @@ import { configureOrderCache, getOrderDetail, getOrderStates, getStatus, openDxm
 import { createUpdater, startUpdateChecks } from './updater.mjs';
 import { macUpdateFetch } from './mac-update-network.mjs';
 import { macPersonalBuilder } from './mac-personal.mjs';
+import { createBrowserLog } from './browser-log.mjs';
 import { dedicatedPort } from '../../lib/dedicated-port.mjs';
 import { captionColors, windowChrome } from './window-bar.mjs';
 
@@ -206,10 +207,12 @@ function deriveTaskStatus(session, terminal) {
   if (orders.some(o => o.status === 'inscription')) return { status: 'waiting', statusText: '刻字待确认' };
   if (orders.some(o => o.status === 'artwork-process')) return { status: 'waiting', statusText: '工艺待确认' };
   if (orders.some(o => o.status === 'listing-retry')) return { status: 'waiting', statusText: '等待重试' };
+  if (orders.some(o => o.status === 'canva-retry' && o.canvaVerification)) return { status:'waiting',statusText:'Canva 待验证' };
   if (orders.some(o => o.status === 'canva-retry')) return { status:'waiting',statusText:'素材加载待重试' };
   if (orders.some(o => o.status === 'missing-material')) return { status: 'waiting', statusText: '待补素材' };
   if (orders.some(o => o.status === 'ready')) return { status: 'waiting', statusText: '待保存 JPG' };
-  if (orders.some(o => o.status === 'saved' || o.status === 'shipment-check')) return { status: 'waiting', statusText: '待确认发货' };
+  if (orders.some(o => o.status === 'shipment-check')) return { status:'waiting',statusText:'待补齐核对' };
+  if (orders.some(o => o.status === 'saved')) return { status: 'waiting', statusText: '待确认发货' };
   if (orders.length && orders.every(o => o.status === 'failed')) {
     if (orders.some(o => /缺少样式/.test(String(o.error || '')))) return { status: 'waiting', statusText: '待补素材' };
     return { status: 'failed', statusText: '失败' };
@@ -614,7 +617,30 @@ async function generatedImageAction(id,callId,action) {
   if (!format) throw Error('图片文件无效');
   return `data:${format.mimeType};base64,${bytes.toString('base64')}`;
 }
-const buildLocalMac = macPersonalBuilder({packaged: app.isPackaged});
+const buildLocalMac = macPersonalBuilder({
+  packaged: app.isPackaged,
+  confirm: async () => {
+    const answer = await dialog.showMessageBox(win, {
+      type: 'question', buttons: ['取消', '允许签名'], defaultId: 0, cancelId: 0,
+      title: '配置本机签名', message: '允许为 Order Workbench 的新副本签名吗？',
+      detail: '工作台将验证当前应用，复制到个人应用程序文件夹，再为副本添加本机临时签名并验签。\n\n全程离线，无需管理员权限。原应用、订单和系统安全设置保持不变。新副本未经 Apple 公证，macOS 仍可能提示安全检查。',
+    });
+    return answer.response === 1;
+  },
+  reveal: file => shell.showItemInFolder(file),
+});
+let browserLog;
+async function observeBrowser(action, operation) {
+  browserLog ??= createBrowserLog(app.getPath('userData'));
+  try {
+    const state = await operation();
+    void browserLog(action, state);
+    return state;
+  } catch (error) {
+    void browserLog(action, null, error);
+    throw error;
+  }
+}
 const methods = {
   setCaptionTheme(dark) {
     if (process.platform === 'win32') win.setTitleBarOverlay(captionColors(dark === true));
@@ -765,7 +791,8 @@ const methods = {
     const session = idle(args.sessionId);
     return runPanelSkill(session,'shipper-warehouse',emit,()=>runWarehouseMove(args));
   },
-  openDxmEdge, browserStatus, browserOpen, getSettings: () => store.getSettings(), saveSettings,
+  openDxmEdge, browserStatus: () => observeBrowser('status', browserStatus),
+  browserOpen: () => observeBrowser('open', browserOpen), getSettings: () => store.getSettings(), saveSettings,
   getShopSettings: readShopSettings, setShopSettings: writeShopSettings,
   listShopListings: (envId, options) => listShopListings(envId, options),
   async pickListingExampleImage(envId, { listingId, sku = null, kind = 'effect', title = '' } = {}) {

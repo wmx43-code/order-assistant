@@ -28,7 +28,11 @@ before(async () => {
     export async function prepareShipment(order,_signal,_image,options){ return globalThis.batchPrepare(order,options); }
     export function shipmentListings(order){ return globalThis.batchListings?.(order) ?? new Map(); }
     export async function orderActionStep(session){ return globalThis.batchStep(session.orderAction); }
-    export async function exportFiles(_session,_root,_signal,flow){ globalThis.batchTestExports?.push(flow.orderId);return ['sample.jpg']; }
+    export async function exportFiles(_session,_root,_signal,flow){
+      globalThis.batchTestExports?.push(flow.orderId);
+      if(globalThis.batchTestExportError)throw globalThis.batchTestExportError;
+      return ['sample.jpg'];
+    }
     export async function prepareShipmentConfirmation(order,_signal,recordOrderWrite){ return globalThis.batchPreflight(order,recordOrderWrite); }`;
     return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(`export * from ${JSON.stringify(original.url)};${overrides}`) };
   } });
@@ -126,6 +130,104 @@ test('Canva 网格补读后仍不完整时只提示重读，点击后可续做',
   globalThis.batchStep=step;
   await runShip(batch,[...history,{role:'user',id:'retry',text:'#51006 重新出图'}],events);
   assert.equal(batch.orders[0].status,'ready');
+});
+
+const verificationError=()=>Error('Canva 页面加载超时',{cause:
+  Object.assign(Error('需要手动验证'),{code:'CANVA_VERIFICATION_REQUIRED'})});
+
+test('Canva 验证优先于网络重试和缺素材，手动重试只恢复该单并重新等待样品审批',async t=>{
+  const batch=shipBatch(['52001','52002']),events=[],calls=[];
+  installShipMocks(calls);
+  const step=globalThis.batchStep;
+  globalThis.batchTestExports=[];
+  t.after(()=>{delete globalThis.batchTestExports;globalThis.batchStep=step;});
+  let attempts=0;
+  globalThis.batchStep=async order=>{
+    if(order.orderId==='52001'&&order.stage==='listingApproval'){
+      attempts++;
+      throw Object.assign(verificationError(),{missingStyle:true});
+    }
+    return step(order);
+  };
+  const history=[{role:'user',id:'start',text:'开始批量出图'}];
+  await runShip(batch,history,events);
+  const [paused,other]=batch.orders;
+  assert.equal(attempts,1);
+  assert.equal(paused.status,'canva-retry');
+  assert.equal(paused.canvaVerification,'artwork');
+  assert.equal(other.status,'ready');
+  const text=events.map(e=>e.text).join('');
+  assert.match(text,/#52001 Canva 待验证：.*专用浏览器.*手动.*人机验证.*验证后重试/);
+  assert.doesNotMatch(text,/重试一次|待补素材|素材加载待重试|失败/);
+  const snapshot=structuredClone(other);
+  calls.length=0;
+  globalThis.batchStep=step;
+  history.push({role:'user',id:'wrong',text:'#52001 重试保存 JPG'});
+  await runShip(batch,history,events);
+  assert.equal(paused.status,'canva-retry');
+  history.push({role:'user',id:'retry',text:'#52001 重新出图'});
+  await runShip(batch,history,events);
+  assert.equal(paused.status,'ready');
+  assert.equal(paused.canvaVerification,undefined);
+  assert.equal(paused.error,undefined);
+  assert.deepEqual(other,snapshot);
+  assert.ok(calls.length&&calls.every(([,id])=>id==='52001'));
+  assert.deepEqual(globalThis.batchTestExports,[]);
+  assert.equal(batch.stage,'samples');
+  assert.match(events.at(-1).text,/是否通过并保存 JPG/);
+});
+
+test('JPG 下载遇 Canva 验证后只重试已确认的该单，不重画、不预设物流、不申请运单号',async t=>{
+  const {batchDirectSampleApproveIds,batchDirectShipIds}=await import('./order-batch.mjs');
+  const batch=shipBatch(['52003','52004']), events=[], calls=[];
+  batch.stage='samples';
+  const [order,other]=batch.orders;
+  Object.assign(order,{stage:'sample',status:'ready',items:[{text:'A',pieces:1}],proofs:[{
+    text:'A',parts:1,designName:'52003',designPath:'/design/proof/edit',previewHash:'preview',
+    engravingHash:'engraving',sampleLayout:{verified:true,version:shopArtworkLayoutVersion},
+  }]});
+  Object.assign(other,{stage:'final',status:'saved',files:['previous.jpg']});
+  const snapshot=structuredClone(other);
+  installShipMocks(calls);
+  globalThis.batchTestExports=[];
+  globalThis.batchTestExportError=verificationError();
+  globalThis.batchPreflight=async o=>{calls.push(['preflight',o.orderId]);return {stage:'final'};};
+  globalThis.batchShipCalls=[];
+  t.after(()=>{
+    delete globalThis.batchTestExports;delete globalThis.batchTestExportError;
+    delete globalThis.batchPreflight;delete globalThis.batchShipCalls;
+  });
+  const history=[{role:'user',id:'approve',text:'#52003 同意保存 JPG'}];
+  await runShip(batch,history,events);
+  assert.equal(order.status,'canva-retry');
+  assert.equal(order.canvaVerification,'jpg');
+  assert.deepEqual(globalThis.batchTestExports,['52003']);
+  assert.deepEqual(other,snapshot);
+  assert.match(events.map(e=>e.text).join(''),/#52003 Canva 待验证（保存 JPG）：.*手动.*重试保存 JPG/);
+  const msg={role:'user',id:'retry',text:'#52003 重试保存 JPG'};
+  for(const bad of [{source:'automation'},{text:'#52004 重试保存 JPG'},{attachments:[{}]},{text:'重试保存 JPG'}]){
+    assert.deepEqual(batchDirectSampleApproveIds(batch,{...msg,...bad}),[]);
+  }
+  order.items[0].text='changed';
+  assert.deepEqual(batchDirectSampleApproveIds(batch,msg),[]);
+  order.items[0].text='A';
+  history.push(msg);
+  await runShip(batch,history,events);
+  assert.equal(order.canvaVerification,'jpg');
+  assert.equal(order.status,'canva-retry');
+  delete globalThis.batchTestExportError;
+  history.push({...msg,id:'retry-again'});
+  await runShip(batch,history,events);
+  assert.deepEqual(globalThis.batchTestExports,['52003','52003','52003']);
+  assert.deepEqual(order.files,['sample.jpg']);
+  assert.equal(order.canvaVerification,undefined);
+  assert.equal(order.error,undefined);
+  assert.equal(order.status,'shipment-check');
+  assert.deepEqual(batchDirectShipIds(batch,{text:'#52003 申请运单号'}),[]);
+  assert.deepEqual(other,snapshot);
+  assert.deepEqual(calls,[]);
+  assert.deepEqual(globalThis.batchShipCalls,[]);
+  assert.match(events.at(-1).text,/#52003 待补齐核对.*重新核对/);
 });
 
 test('本批次已保存两单，取消会结束流程且不申请运单号',async()=>{

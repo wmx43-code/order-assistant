@@ -15,6 +15,24 @@ before(async () => {
 })
 after(() => vite?.close())
 
+test('Canva 人机验证暂停对应订单，保存 JPG 只重试下载',()=>{
+  const [turn]=groupChatTurns([
+    {id:'u',role:'user',text:'开始批量出图，订单 9000100001、9000100002。'},
+    {id:'a',role:'assistant',text:'#9000100001 Canva 待验证：请手动完成人机验证。\n\n#9000100002 Canva 待验证（保存 JPG）：请手动完成人机验证。'},
+  ],false)
+  assert.deepEqual(turn.orders.map(o=>[o.status,o.statusText,o.pendingAction]),[
+    ['waiting','Canva 待验证','verify-canva'],['waiting','Canva 待验证','retry-jpg'],
+  ])
+})
+
+test('重试 JPG 完成后只能先核对物流',()=>{
+  const [turn]=groupChatTurns([
+    {id:'u',role:'user',text:'#9000100001 重试保存 JPG'},
+    {id:'a',role:'assistant',text:'#9000100001 已保存\n- test.jpg\n\n#9000100001 待补齐核对，请点击「重新核对」再继续。'},
+  ],false)
+  assert.equal(turn.orders[0].pendingAction,'recheck')
+})
+
 test('网格不完整时用重新读取素材按钮，避免误判为商品缺图',()=>{
   const [turn]=groupChatTurns([
     {id:'u',role:'user',text:'开始批量出图，订单 9000100001。'},

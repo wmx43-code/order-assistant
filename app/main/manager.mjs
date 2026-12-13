@@ -114,7 +114,9 @@ export function shopDispatcher({ store, runChild, emit, itemsChanged = ()=>{}, s
     if (hasReviewCard(s.id)) return state('waiting','待确认审核');
     if (forSession(s.id).some(task=>task.item.status==='queued')) return state('queued','排队中');
     if (flow?.stoppedAt || s.lastTurn?.error==='已停止' && !waitingForUser(s)) return state('done','已停止');
+    if (currentOrders.some(o=>o.status==='canva-retry' && o.canvaVerification)) return state('waiting','Canva 待验证');
     if (needsMaterial(flow)) return state('waiting',orders.some(o=>o.status==='canva-retry')?'素材加载待重试':'待补素材');
+    if (orders.some(o=>o.status==='shipment-check')) return state('waiting','待补齐核对');
     if (meta?.status === 'queued') return state('queued',meta.statusText || '排队中');
     if (meta?.status === 'failed') return state('failed',meta.statusText || '失败');
     if (meta?.status === 'waiting') return state('waiting',meta.statusText || '待确认');

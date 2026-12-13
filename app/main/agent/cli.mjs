@@ -1,14 +1,12 @@
 import fs from 'node:fs';
-import { once } from 'node:events';
-import { randomUUID } from 'node:crypto';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import net from 'node:net';
 import path from 'node:path';
 import os from 'node:os';
 import { definitions } from '../../tools/orders-tools.mjs';
 import { generalDefinitions } from '../../tools/general-tools.mjs';
 import { cliError, invokeCli } from './cli-process.mjs';
+import { broker } from './broker.mjs';
 import { rpcConnection, runAcp } from './acp.mjs';
 import { conversationInput } from '../session-context.mjs';
 
@@ -26,29 +24,6 @@ function resolveScopedMcp() {
 }
 const scopedMcp = resolveScopedMcp();
 const defaultTools=[...definitions,...generalDefinitions,reviewTool].map(t=>t.name);
-async function broker(call, signal, maxSteps, names) {
-  const nonce=randomUUID(), name='order-assistant-'+randomUUID();
-  const pipe=process.platform==='win32'?'\\\\.\\pipe\\'+name:path.join(os.tmpdir(),name+'.sock');
-  const sockets=new Set(); let calls=0, comparisons=0;
-  const server=net.createServer(socket=>{
-    sockets.add(socket);socket.on('close',()=>sockets.delete(socket));socket.on('error',()=>{});socket.setEncoding('utf8');
-    let pending='';
-    const receive=async chunk=>{
-      pending+=chunk; if(pending.length>800000) return socket.destroy(); if(!pending.includes('\n')) return;
-      socket.off('data',receive);
-      try {
-        const msg=JSON.parse(pending); if(msg.token!==nonce || !names.has(msg.name)) return socket.destroy();
-        signal.throwIfAborted();
-        if(calls>=maxSteps || msg.name==='compare_order' && comparisons>=3) throw Error('已到本轮工具上限，请立即用已有结果总结。');
-        calls++; if(msg.name==='compare_order') comparisons++;
-        const result=await call(randomUUID(),msg.name,msg.args); socket.end(JSON.stringify(result));
-      } catch(e) {socket.end(JSON.stringify({ok:false,error:e.message}));}
-    };
-    socket.on('data',receive);
-  });
-  server.listen(pipe); await once(server,'listening');
-  return {env:{ELECTRON_RUN_AS_NODE:'1',ORDER_ASSISTANT_PIPE:pipe,ORDER_ASSISTANT_NONCE:nonce},close(){for(const s of sockets)s.destroy();server.close();}};
-}
 function json(line) {try {return JSON.parse(line);} catch {return {};}}
 async function nativeInput(cli, model, messages, attachmentInput) {
   const input = conversationInput(messages).filter(block => block.text);
@@ -215,5 +190,10 @@ export async function runCli({cli,model,settings,messages,signal,event,call,cwd,
     const adapter=adapters[cli.id] || runAcp;
     const prompt=messages[0].content+(!server ? '\n仅根据消息作答。' : tools ? '\n只使用本轮 orders MCP 服务列出的工具。' : '\n应用工具均在 orders MCP 服务。用户要求应用读写文件、操作网页或查订单时，调用 orders 中对应的工具，由应用展示结果及确认卡片。');
     await adapter({cli,model,dir,cwd:cwd || dir,server,prompt,messages,signal,event,maxSteps,permission,toolNames:names,restricted:!!tools,attachmentInput,effort});
-  } finally {onClose();bridge?.close();await rm(dir,{recursive:true,force:true,maxRetries:4,retryDelay:100});}
+  } finally {
+    try { onClose(); }
+    finally {
+      await Promise.all([bridge?.close(), rm(dir,{recursive:true,force:true,maxRetries:4,retryDelay:100})]);
+    }
+  }
 }

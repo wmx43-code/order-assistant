@@ -245,7 +245,7 @@ export type FileEntry = { name: string; isDir: boolean; size?: number }
 export type BrowserStatus = {
   edge: { running: boolean; port: number; name?: string }
   dxm: { tab: boolean; loggedIn: boolean | null }
-  canva: { materialsTab: boolean; makeTab: boolean; loggedIn: boolean | null }
+  canva: { materialsTab: boolean; makeTab: boolean; loggedIn: boolean | null; verificationRequired?: boolean }
   hint: string
 }
 export type Status = {

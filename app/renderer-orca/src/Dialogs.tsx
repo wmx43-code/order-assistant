@@ -95,7 +95,7 @@ export function DeleteDialog({ target, w, close }: { target: DeleteTarget; w: Wo
   </Dialog>
 }
 
-// Keep the same operation if the settings dialog is closed and reopened mid-build.
+// Keep the same operation if the settings dialog is closed and reopened during signing.
 type SigningResult = { message: string; failed?: boolean }
 let pendingMacBuild: Promise<SigningResult> | null = null
 
@@ -117,7 +117,7 @@ function MacSigning({ build, installing }: { build: () => Promise<{ cancelled: b
     if (pendingMacBuild || task || installing) return
     pendingMacBuild = Promise.resolve().then(() => build())
       .then(({ cancelled }) => ({
-        message: cancelled ? '已取消授权，未开始构建。' : '已完成本机签名和验证。请在访达中查看新副本。',
+        message: cancelled ? '已取消授权，未创建副本。' : '已完成本机签名和验证。请退出当前应用，再打开访达中选中的新副本。',
       }))
       .catch(error => ({ failed: true, message: '配置本机签名失败。' + errorText(error) }))
       .finally(() => { pendingMacBuild = null })
@@ -126,13 +126,13 @@ function MacSigning({ build, installing }: { build: () => Promise<{ cancelled: b
   return (
     <>
       <p id="mac-signing-info"><small>
-        允许后将下载依赖，在本机编译新副本并进行临时签名和验证。无需管理员权限，不覆盖旧版。新副本仅供个人使用，未经 Apple 公证。
+        允许后将离线复制当前应用，为新副本签名并验签。无需 Node.js、npm 或管理员权限。原应用保持不变，新副本未经 Apple 公证。
       </small></p>
       <div className="actions">
         <button type="button" aria-describedby="mac-signing-info" disabled={!!task || installing} onClick={start}>
           {task ? '正在配置本机签名…' : '配置本机签名'}
         </button>
-        {task ? <small role="status">请在 Mac 弹窗中确认，授权后构建可能需要几分钟。</small>
+        {task ? <small role="status">请在 Mac 弹窗中确认，签名验证完成后会在访达中显示新副本。</small>
           : result && <small role={result.failed ? 'alert' : 'status'} className={result.failed ? 'error' : undefined}>{result.message}</small>}
       </div>
     </>

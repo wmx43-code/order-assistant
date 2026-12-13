@@ -8,6 +8,7 @@ import { extractFile, getRawHeader } from '@electron/asar';
 import plist from 'plist';
 import yaml from 'js-yaml';
 import { parseManifestSha512, pickInAppAsset, prepareMacUpdate } from '../../app/main/updater.mjs';
+import { macPersonalBuilder } from '../../app/main/mac-personal.mjs';
 
 // Surface the failing bundle check on the Actions summary, even without log access.
 process.on('uncaughtException', error => {
@@ -40,17 +41,6 @@ function run(cmd, args, cwd = process.cwd()) {
 }
 mkdirSync(output, { recursive: true });
 
-// Seal the exact build inputs in Resources so the settings button never
-// downloads or executes an unverified installer script.
-const inputs = ['app','lib','resources/icon.png','package.json','package-lock.json',
-  'electron-builder.yml','electron.vite.config.mjs','.github/scripts/mac-zip.mjs','scripts/build-mac-local.sh'];
-for (const item of inputs) {
-  cpSync(item, join(output,'personal-source',item), {
-    recursive: true,
-    filter: source => !/(^|\/)(node_modules|\.env(?:\..*)?|\.git|\.DS_Store|dist|out)(\/|$)/.test(source),
-  });
-}
-
 function verifyBundle(app,arch) {
   const contents=join(app,'Contents');
   const res=join(contents,'Resources');
@@ -77,10 +67,6 @@ function verifyBundle(app,arch) {
     assert(description.includes(arch==='arm64' ? 'arm64' : 'x86_64'),description);
   }
   const archive=join(res,'app.asar');
-  for (const item of inputs.filter(file => file.includes('.'))) {
-    assert(readFileSync(join(res,'personal-source',item)).equals(readFileSync(item)), 'Missing personal build input ' + item);
-  }
-  assert(readFileSync(join(res,'personal-source','app/main/index.mjs')).equals(readFileSync('app/main/index.mjs')));
   const digest=createHash('sha256').update(getRawHeader(archive).headerString).digest('hex');
   assert.equal(info.ElectronAsarIntegrity['Resources/app.asar'].hash,digest);
   const appPkg=JSON.parse(extractFile(archive,'package.json'));
@@ -118,6 +104,20 @@ for (const arch of personal ? [process.arch] : ['arm64','x64']) {
   run('/usr/bin/ditto',['-c','-k','--keepParent',name,zip],parent);
   const extracted=await prepareMacUpdate(zip,resolve(build),arch,pkg.version);
   verifyBundle(extracted,arch);
+  if (!personal) {
+    // Exercise the actual settings operation on each ZIP, including ditto,
+    // the nested Electron signatures and the native sharp libraries.
+    let signed;
+    const sign = macPersonalBuilder({
+      packaged:true, resourcesPath:join(extracted,'Contents','Resources'),
+      applications:resolve(build,'test-personal'), confirm:async () => true,
+      reveal: file => { signed=file; },
+    });
+    assert.deepEqual(await sign(), {cancelled:false});
+    assert.notEqual(signed, extracted);
+    verifyBundle(signed,arch);
+    run('/usr/bin/codesign',['--verify','--deep','--strict',extracted]);
+  }
   if (!personal) files.push({url,sha512:createHash('sha512').update(readFileSync(zip)).digest('base64'),size:statSync(zip).size});
   console.log('Verified',url);
 }

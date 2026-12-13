@@ -119,6 +119,10 @@ function actionsForOrder(box: OrderBox): QuickAction[] {
       return [{ label: '已补素材，重试', shortLabel: '已补素材，重试', primary: true, reply: `#${id} 已补素材，重试` }]
     case 'retry-canva':
       return [{ label:'重新读取素材', primary:true, reply:`#${id} 重新出图` }]
+    case 'verify-canva':
+      return [{ label:'验证后重试', primary:true, reply:`#${id} 重新出图` }]
+    case 'recheck':
+      return [{ label:'重新核对', primary:true, reply:`#${id} 重新核对` }]
     case 'retry-jpg':
       return [{ label: '重试保存 JPG', shortLabel: '重试保存 JPG', primary: true, reply: `#${id} 重试保存 JPG` }]
     case 'failed':
@@ -167,7 +171,7 @@ function OrderBoxCard({
   const [replyText, setReplyText] = useState('')
   const actions = showReply ? actionsForOrder(box) : []
   const headerActions = canAct ? actions.filter((a) => a.shortLabel) : []
-  const needsInlineReply = showReply && Boolean(box.pendingAction && !['failed', 'missing-style', 'retry-jpg','retry-canva'].includes(box.pendingAction))
+  const needsInlineReply = showReply && Boolean(box.pendingAction && !['failed', 'missing-style', 'retry-jpg','retry-canva','verify-canva'].includes(box.pendingAction))
 
   function runAction(action: QuickAction) {
     if (!canAct) return

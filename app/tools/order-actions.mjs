@@ -14,6 +14,7 @@ import { isCurrentShopArtwork } from '../../lib/canva-layout.mjs';
 import { listingNumbers, literalInscription } from '../../lib/listing-artwork.mjs';
 import { keepArtworkDetail, takeArtworkDetail } from './artwork-detail.mjs';
 import { cleanupDownloadedCanva } from '../../lib/canva-editor.mjs';
+import { rethrowCanvaVerification } from '../../lib/canva-verification.mjs';
 import { discoverShopExample, listingChartExample, rememberCanvaExample, canvaPageIndex, canvaProjects, reviewedGallery, reviewedExample, reviewedProductExample, reviewedListingPages, previewCanvaExample, resolveCanvaOptions, createCanvaProof, exportCanvaProofJpegs, galleryAssetSet, readShopCanvaExample } from '../../lib/canva-editor.mjs';
 import { galleryAssetSet as shopGalleryAssetSet, isCanvaLoadError, missingShopCanvaMaterial, readShopCanvaProject, shopCanvaExample, shopCanvaPreviewHints, shopCanvaSource } from '../../lib/shop-canva-project.mjs';
 import { pageKey } from '../../lib/page-url.mjs';
@@ -1280,6 +1281,7 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
             }
           } catch (error) {
             signal.throwIfAborted();
+            rethrowCanvaVerification(error);
             if (!firstError || isCanvaLoadError(error)) firstError=error;
           }
         }
@@ -1301,6 +1303,7 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
               return showExample(flow,msg,item,{...example,nativeLayout:true},dataUrl);
             } catch(error) {
               signal.throwIfAborted();
+              rethrowCanvaVerification(error);
               if(!batch||listingExample.config.canvaNumbers||isCanvaLoadError(error)||/登录|网络/.test(error.message))throw error;
               stalePages=true;
               onCanvaProgress?.('原页码未通过原生图层核对，正在重新读取当前素材库。');
@@ -1312,6 +1315,7 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
           try { return await readShopCanvaExample(candidate,item,signal,!batch,proofMaterials(flow,item)); }
           catch(error){
             signal.throwIfAborted();
+            rethrowCanvaVerification(error);
             if(isCanvaLoadError(error)){
               if(!batch)throw error;
               loadIssue=error;
@@ -1345,6 +1349,7 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
               if(verified)return showExample(flow,msg,item,verified);
             }catch(error){
               signal.throwIfAborted();
+              rethrowCanvaVerification(error);
               if(!isCanvaLoadError(error))throw error;
               loadIssue=Error(`《${label}》${error.message}`,{cause:error});
               if(i+1<ranked.length)onCanvaProgress?.(`《${label}》暂未读全，继续核对其他候选项目。`);
@@ -1432,6 +1437,7 @@ export async function orderActionStep(session,args,workspace,signal,{batch=false
         } catch (error) {
           signal.throwIfAborted();
           delete flow.preview;
+          rethrowCanvaVerification(error);
           if (isCanvaLoadError(error)) throw error;
           if (savedPages) throw Error(`Listing 固定页读取失败（${fastPages.examplePage}/${fastPages.fontPage}/${fastPages.designPage}）：${error.message}`, {cause:error});
         }

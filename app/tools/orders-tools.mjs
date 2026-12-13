@@ -185,7 +185,9 @@ export function macAdsStatus(shops, openEnvs) {
 }
 
 export async function getStatus() {
-  const currentBrowser = cfg.dxm.autoPort ? browserStatus().catch(() => null) : null;
+  const currentBrowser = cfg.dxm.autoPort ? browserStatus().catch(() => ({
+    edge:{running:false}, dxm:{tab:false,loggedIn:null},
+  })) : null;
   let ads;
   try {
     const { shops, warnings } = listCachedShops({dir:shopCacheDir});

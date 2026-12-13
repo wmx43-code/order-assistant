@@ -32,7 +32,7 @@ jobs:
             platform: win
             buildCmd: npm run build:win -- --publish never
           # Apple codesign and ditto must run on macOS, including for ZIP updates.
-          - os: macos-15
+          - os: macos-15-intel
             platform: mac
             buildCmd: npm run build && node .github/scripts/mac-zip.mjs
     runs-on: ${{ matrix.os }}
@@ -47,7 +47,7 @@ jobs:
         if: matrix.platform == 'mac'
         run: |
           /bin/bash .github/scripts/check-personal-approval.sh
-          node --test lib/edge-launch.test.mjs lib/browser.test.mjs lib/mac-browser.test.mjs app/main/mac-personal.test.mjs app/main/updater.test.mjs app/main/mac-update-network.test.mjs app/main/mac-resume.test.mjs lib/ads.test.mjs lib/etsy-extract.test.mjs app/main/ipc-shops.test.mjs
+          node --test lib/edge-launch.test.mjs lib/browser.test.mjs lib/mac-browser.test.mjs lib/canva-editor.test.mjs app/main/agent/broker.test.mjs app/main/browser-log.test.mjs app/main/mac-personal.test.mjs app/main/updater.test.mjs app/main/mac-update-network.test.mjs app/main/mac-resume.test.mjs lib/ads.test.mjs lib/etsy-extract.test.mjs app/main/ipc-shops.test.mjs
       - name: Locate Google Chrome on the Mac runner
         if: matrix.platform == 'mac'
         id: chrome

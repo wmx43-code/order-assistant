@@ -50,22 +50,6 @@ APPLESCRIPT
 fi
 
 source_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-node_bin=''
-for candidate in "$(command -v node || true)" "$HOME"/.local/node-v*/bin/node /opt/homebrew/bin/node /usr/local/bin/node; do
-  [[ -x "$candidate" && -x "${candidate%/*}/npm" ]] || continue
-  if "$candidate" -e 'const [major,minor]=process.versions.node.split(".").map(Number); process.exit(major>22 || (major===22 && minor>=12) ? 0 : 1)' ; then
-    node_bin="${candidate%/*}"
-    break
-  fi
-done
-if [[ -z "$node_bin" ]]; then
-  echo '需要 Node.js 22.12 或更高版本和 npm。请从 https://nodejs.org/ 下载 macOS 正式版，安装后重新运行本脚本。' >&2
-  exit 1
-fi
-export PATH="$node_bin:$PATH"
-arch="$(node -p process.arch)"
-echo "使用 Node.js $(node --version) 和 npm $(npm --version)，构建 $arch 个人版。"
-
 work="$(mktemp -d "${base%/}/order-workbench-build.XXXXXXXX")"
 cleanup() {
   if [[ "$work" == "${base%/}/order-workbench-build."* ]]; then
@@ -73,6 +57,55 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+
+# Find an installed toolchain without loading shell profiles or installing a runtime.
+IFS=: read -r -a bins <<< "${PATH:-/usr/bin:/bin}"
+bins+=(
+  "$HOME"/.local/node-v*/bin "$HOME/.local/bin"
+  "${NVM_BIN:-}" "${NVM_DIR:-$HOME/.nvm}"/versions/node/*/bin
+  "${FNM_DIR:-$HOME/Library/Application Support/fnm}"/node-versions/*/installation/bin
+  "${XDG_DATA_HOME:-$HOME/.local/share}/fnm"/node-versions/*/installation/bin
+  "$HOME"/.fnm/node-versions/*/installation/bin
+  "${VOLTA_HOME:-$HOME/.volta}"/tools/image/node/*/bin "${VOLTA_HOME:-$HOME/.volta}/bin"
+)
+for prefix in "${HOMEBREW_PREFIX:-}" /opt/homebrew /usr/local; do
+  [[ "$prefix" == /* ]] || continue
+  bins+=("$prefix/bin" "$prefix/opt/node/bin" "$prefix"/opt/node@*/bin)
+done
+node_bin=''
+for dir in "${bins[@]}"; do
+  [[ "$dir" == /* && -f "$dir/node" && -x "$dir/node" ]] || continue
+  version="$("$dir/node" --version 2>/dev/null)" || continue
+  [[ "$version" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+$ ]] || continue
+  if (( BASH_REMATCH[1] > 22 || (BASH_REMATCH[1] == 22 && BASH_REMATCH[2] >= 12) )); then
+    node_bin="$dir"
+    break
+  fi
+done
+if [[ -z "$node_bin" ]]; then
+  echo '未找到可用的 Node.js 22.12 或更高版本。请从 https://nodejs.org/ 安装 macOS 正式版后重试。' >&2
+  exit 1
+fi
+
+# npm can live elsewhere on PATH. Keep the selected Node first for npm and its children,
+# even when the npm directory also contains an older Node.
+mkdir "$work/tools"
+ln -s "$node_bin/node" "$work/tools/node"
+export PATH="$work/tools:$node_bin:$PATH"
+npm_version=''
+for dir in "$node_bin" "${bins[@]}"; do
+  [[ "$dir" == /* && -f "$dir/npm" && -x "$dir/npm" ]] || continue
+  npm_version="$("$dir/npm" --version 2>/dev/null)" || { npm_version=''; continue; }
+  [[ -n "$npm_version" ]] || continue
+  ln -s "$dir/npm" "$work/tools/npm"
+  break
+done
+if [[ -z "$npm_version" ]]; then
+  echo "已找到 Node.js $version，但没有可运行的 npm。请检查 npm 路径，或从 https://nodejs.org/ 安装含 npm 的 macOS 正式版。" >&2
+  exit 1
+fi
+arch="$(node -p process.arch)"
+echo "使用 Node.js $version 和 npm $npm_version，构建 $arch 个人版。"
 
 echo '正在复制源码到独立临时目录…'
 mkdir -p "$work/.github/scripts" "$work/scripts"

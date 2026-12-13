@@ -86,6 +86,21 @@ test('管家按当前归属读取任务子会话的订单状态，派单回执�
   assert.deepEqual(router.members(manager.id)[0].tasks.map(s=>s.sessionId),[old.id]);
 });
 
+test('管家将 Canva 人机验证与素材加载、已停止区分开', t=>{
+  const store=openStore(fixture(t));
+  const parent=store.createSession({shop,shopRole:'shipper'});
+  const router=shopDispatcher({store,emit:()=>{},runChild:assert.fail});
+  const order={orderId:'12345',status:'canva-retry'};
+  parent.orderAction={kind:'batch',action:'ship',stage:'done',orders:[order]};
+  assert.equal(router.taskState(parent).statusText,'素材加载待重试');
+  for (const mode of ['artwork','jpg']) {
+    order.canvaVerification=mode;
+    assert.equal(router.taskState(parent).statusText,'Canva 待验证');
+  }
+  parent.orderAction.stoppedAt=Date.now();
+  assert.equal(router.taskState(parent).statusText,'已停止');
+});
+
 test('管家只结束所选子任务，整组停止可释放旧待确认批次后重新派单',async t=>{
   const dir=fixture(t), store=openStore(dir);
   const manager=store.createManager({managedShops:[shop.envId]});

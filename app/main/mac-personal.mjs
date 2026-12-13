@@ -1,43 +1,65 @@
 import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const runFile = promisify(execFile);
+const codesign = '/usr/bin/codesign';
+const options = { timeout: 120000, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C' } };
 
-// Only the signed copy bundled with this installation is eligible. The
-// renderer cannot choose a command, a workspace path, or an approval result.
+// The main process owns both the source path and consent. Never sign a path
+// supplied by IPC or repair a broken seal by replacing it.
 export function macPersonalBuilder({ platform = process.platform, resourcesPath = process.resourcesPath,
-  packaged, run = runFile, env = process.env } = {}) {
+  packaged, run = runFile, applications = join(homedir(), 'Applications'), confirm, reveal } = {}) {
   let pending;
-  async function build() {
-    if (platform !== 'darwin' || !packaged || !resourcesPath) throw Error('请在已安装的 Mac 版本中使用本机签名。');
-    const bundle = resolve(resourcesPath, '../..');
-    const cwd = join(resourcesPath,'personal-source');
-    try {
-      await run('/usr/bin/codesign', ['--verify','--deep','--strict',bundle], {timeout:120000});
-    } catch {
-      throw Error('当前应用完整性验证失败，已停止。请使用发布页的 Mac 源码包从头构建。');
-    }
-    // Use a fixed shell environment. Never pass CI switches, BASH_ENV, user
-    // tool settings or API tokens to the signing helper.
-    const vars = { PATH:'/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin' };
-    for (const key of ['HOME','TMPDIR','USER','LOGNAME','LANG','LC_CTYPE','__CF_USER_TEXT_ENCODING']) {
-      if (env[key]) vars[key] = env[key];
-    }
-    try {
-      await run('/bin/bash', [join(cwd,'scripts/build-mac-local.sh')], {cwd, env:vars, maxBuffer:8*1024*1024});
-      return { cancelled:false };
-    } catch (error) {
-      if (error.code === 2 && error.stdout?.trim() === '已取消，未开始构建。') return { cancelled:true };
-      const detail = String(error.stderr || '');
-      if (detail.includes('需要 Node.js')) throw Error('请先安装 Node.js 22.12 或更高版本及 npm。');
-      if (detail.includes('授权弹窗') || detail.includes('未收到明确授权')) throw Error('没有收到授权，未开始构建。');
-      if (/ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN/.test(detail)) throw Error('下载构建依赖失败，请检查网络后重试。');
-      throw Error('本机构建或验签未完成。已保留原应用，可通过 Mac 源码包在终端查看构建详情。');
+  async function verify(bundle) {
+    await run(codesign, ['--verify', '--deep', '--strict', bundle], options);
+    const { stderr } = await run(codesign, ['--display', '--verbose=4', bundle], options);
+    if (!/^Identifier=com\.wmx43code\.orderworkbench$/m.test(stderr) || !/^Signature=adhoc$/m.test(stderr)) {
+      throw Error('不是 Order Workbench 的个人临时签名版本。');
     }
   }
+  async function sign() {
+    if (platform !== 'darwin' || !packaged || !resourcesPath) throw Error('请在已安装的 Mac 版本中使用本机签名。');
+    const source = resolve(resourcesPath, '../..');
+    if (!source.endsWith('.app') || join(source, 'Contents', 'Resources') !== resolve(resourcesPath)) {
+      throw Error('未找到当前应用包，无法配置签名。');
+    }
+    let approved;
+    try { approved = await confirm(); }
+    catch { throw Error('未能显示授权弹窗，已停止。'); }
+    if (approved !== true) return { cancelled: true };
+    try { await verify(source); }
+    catch { throw Error('当前应用的签名或完整性验证失败，已停止。请核实下载来源，或使用发布页的 Mac 源码包自行构建。'); }
+
+    let folder, copy;
+    let stage = '创建个人应用目录失败，请确认「个人」下的「应用程序」可写。';
+    try {
+      await mkdir(applications, { recursive: true });
+      folder = await mkdtemp(join(applications, 'Order Workbench-'));
+      copy = join(folder, 'Order Workbench.app');
+      stage = '复制应用失败，请检查剩余空间及目录权限。';
+      await run('/usr/bin/ditto', [source, copy], options);
+      stage = '应用副本完整性验证失败，未开始签名。';
+      await verify(copy);
+      // Only replace the outer ad-hoc seal. Keep permissions, hardened runtime,
+      // framework signatures, and all macOS security settings intact.
+      stage = 'macOS 未能为应用副本签名。';
+      await run(codesign, ['--force', '--sign', '-', '--preserve-metadata=identifier,entitlements,flags,runtime',
+        '--generate-entitlement-der', copy], options);
+      stage = '应用副本签名后的完整性验证失败。';
+      await verify(copy);
+    } catch {
+      if (folder) await rm(folder, { recursive: true, force: true }).catch(() => {});
+      throw Error(stage + '已保留原应用。');
+    }
+    try { await reveal(copy); }
+    catch { throw Error('新副本签名验证已通过，请在「个人」下的「应用程序」中查找新文件夹。'); }
+    return { cancelled: false };
+  }
   return () => {
-    if (!pending) pending = build().finally(() => { pending = null; });
+    if (!pending) pending = sign().finally(() => { pending = null; });
     return pending;
   };
 }

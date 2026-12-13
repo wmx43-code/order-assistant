@@ -248,10 +248,13 @@ export function useWorkbench(api: AgentApi) {
     browserOpening.current = true
     ++browserRequest.current
     setOpeningBrowser(true)
+    setBrowser(undefined)
+    setBrowserError('')
     try {
       setBrowser(await api.browser.open())
       setBrowserError('')
     } catch (error) {
+      setBrowser(undefined)
       setBrowserError(errorText(error))
       report(error)
     } finally {
@@ -259,9 +262,29 @@ export function useWorkbench(api: AgentApi) {
       setOpeningBrowser(false)
     }
   }
+  const statusRequest = useRef(0)
   const refreshStatus = useCallback(async () => {
-    await Promise.all([api.getStatus().then(setStatus), refreshBrowser()])
+    const id = ++statusRequest.current
+    await Promise.all([api.getStatus().then(next => {
+      if (id === statusRequest.current) setStatus(next)
+    }), refreshBrowser()])
   }, [api, refreshBrowser])
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>
+    const resume = () => {
+      clearTimeout(timer)
+      if (document.visibilityState === 'visible') timer = setTimeout(() => void refreshBrowser(), 150)
+    }
+    window.addEventListener('focus', resume)
+    document.addEventListener('visibilitychange', resume)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('focus', resume)
+      document.removeEventListener('visibilitychange', resume)
+      ++browserRequest.current
+      ++statusRequest.current
+    }
+  }, [refreshBrowser])
   const refreshModels = useCallback(async () => setModels(await api.listModels()), [api])
   useEffect(() => {
     void refresh()
@@ -842,6 +865,7 @@ export function useWorkbench(api: AgentApi) {
     status,
     browser,
     browserError,
+    refreshBrowser,
     openingBrowser,
     openBrowser,
     refreshStatus,

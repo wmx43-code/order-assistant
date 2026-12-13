@@ -56,32 +56,35 @@ function loginLabel(value: boolean | null) {
 function BrowserEnvironment({ w, collapsed }: { w: Workbench; collapsed?: boolean }) {
   if (!w.api.browser) return null
   const { browser, browserError, openingBrowser } = w
-  const running = browser?.edge.running
-  const ready = browser?.dxm.loggedIn && browser.canva.loggedIn &&
+  const running = !browserError && !openingBrowser && browser?.edge.running
+  const verify = browser?.canva.verificationRequired
+  const ready = !verify && browser?.dxm.loggedIn && browser.canva.loggedIn &&
     browser.canva.materialsTab && browser.canva.makeTab
-  const status = openingBrowser ? '打开中…' : running ? '已打开' : browser ? '未打开' :
-    browserError ? '检测失败' : '检测中'
+  const status = openingBrowser ? '打开中…' : browserError ? '检测失败' :
+    running ? '已打开' : browser ? '未打开' : '检测中'
   const detail = browserError || browser?.hint || status
   const dot = <i className={`dot ${running ? (ready ? 'green' : 'amber') : 'muted'}`}
     title={`专用浏览器 · ${detail}`} />
   if (collapsed) return dot
   const missingTabs = browser && (!browser.dxm.tab || !browser.canva.materialsTab || !browser.canva.makeTab)
-  const canOpen = running === false || browserError || (running && missingTabs)
-  const action = !running ? '打开' : browser?.dxm.tab && browser.canva.loggedIn === false ? '去登录' : '补齐'
+  const needsLogin = browser?.canva.loggedIn === false || browser?.dxm.loggedIn === false
+  const action = !running ? '打开' : verify ? '去验证' : needsLogin ? '去登录' : missingTabs ? '补齐' : '重查'
   return (
     <section className="browser-environment" aria-label="专用浏览器">
       <div className="browser-heading">
         {dot}{browser?.edge.name || '专用浏览器'}
-        <small title={browserError || undefined}>{status}</small>
-        {canOpen && <button disabled={openingBrowser} onClick={() => void w.openBrowser()}
-          aria-label={action === '补齐' ? '打开并补齐浏览器标签' : action + '专用浏览器'}>{action}</button>}
+        <small title={detail}>{status}</small>
+        {!openingBrowser && (browser || browserError) && <button
+          onClick={() => void (action === '重查' ? w.refreshBrowser() : w.openBrowser())}
+          aria-label={verify && running ? '前往 Canva 手动验证' : action === '补齐' ? '打开并补齐浏览器标签' : action + '专用浏览器'}>{action}</button>}
       </div>
       {browserError && <div className="browser-details"><p role="alert">{browserError}</p></div>}
       {!running && !browserError && browser?.hint && browser.hint !== '专用浏览器未打开' &&
         <div className="browser-details"><p>{browser.hint}</p></div>}
       {running && browser && <div className="browser-details">
         <span>店小秘 {loginLabel(browser.dxm.loggedIn)}</span>
-        <span>Canva {loginLabel(browser.canva.loggedIn)}</span>
+        <span>Canva {verify ? '待验证' : loginLabel(browser.canva.loggedIn)}</span>
+        <span>端口 {browser.edge.port}</span>
         {!ready && !browserError && <p>{browser.hint}</p>}
       </div>}
     </section>

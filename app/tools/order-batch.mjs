@@ -3,6 +3,7 @@ import { isOrderStop, stopOrderFlow } from './order-stop.mjs';
 import { ArtworkListingError } from '../../lib/order-artwork.mjs';
 import { clearCanvaPageIndexCache, reviewedProductExample } from '../../lib/canva-editor.mjs';
 import { isCurrentShopArtwork } from '../../lib/canva-layout.mjs';
+import { CANVA_VERIFICATION_HINT, isCanvaVerificationError } from '../../lib/canva-verification.mjs';
 import { findCanvaCause, isCanvaLoadError, missingCanvaCause, missingShopCanvaMaterial } from '../../lib/shop-canva-project.mjs';
 import { artworkProcessQuestion, artworkProcessReply } from '../sku/artwork-categories.mjs';
 import { startOrderAction, orderActionStep, prepareShipment, shipmentListings, shipmentCanvaProject, exportFiles, applyOrderRevision, submitConfirmedOrder, prepareShipmentConfirmation, canInterpretOrderReply, orderConfirmation, listingRetryOrderId, recordListingVerification, beginInscriptionCorrection, reviewShipmentInscription, inscriptionQuestion } from './order-actions.mjs';
@@ -75,12 +76,14 @@ export function batchDirectSampleApproveIds(batch,msg) {
 // Only the explicit, single-order button may resume an approved export.
 // Recheck the proof and capture hashes in exportFiles before contacting Canva.
 function retryableJpgOrder(batch,msg) {
-  if(batch?.kind!=='batch'||batch.action!=='ship'||!['samples','final','done'].includes(batch.stage)||
+  if(batch?.kind!=='batch'||batch.action!=='ship'||batch.stoppedAt||
      msg?.role!=='user'||msg.source==='automation'||msg.attachments?.length)return;
   const id=msg.text?.trim().match(/^#?(\d{5,30})\s*重试保存\s*JPG[。！!]?$/iu)?.[1];
   if(!id)return;
-  return batch.orders.find(o=>o.orderId===id&&o.status==='failed'&&o.stage==='sample'&&
-    /^Canva 第 \d+ 页：(未找到分享入口|分享菜单中未找到下载|下载面板未出现文件类型)$/.test(o.error)&&
+  return batch.orders.find(o=>o.orderId===id&&o.stage==='sample'&&(
+    (o.status==='canva-retry' && o.canvaVerification==='jpg') ||
+    (['samples','final','done'].includes(batch.stage) && o.status==='failed' &&
+      /^Canva 第 \d+ 页：(未找到分享入口|分享菜单中未找到下载|下载面板未出现文件类型)$/.test(o.error)))&&
     o.items?.length&&o.items.every((item,i)=>{
       if(o.localCompleteIndices?.includes(i))return true;
       const proof=o.proofs?.[i];
@@ -209,8 +212,10 @@ async function renderItem(flow,history,workspace,signal,match,event,revision,rev
 function failureSummary(orders) {
   const failed=orders.filter(o=>o.status==='failed');
   const missing=orders.filter(o=>o.status==='missing-material');
-  const unread=orders.filter(o=>o.status==='canva-retry');
+  const unread=orders.filter(o=>o.status==='canva-retry'&&!o.canvaVerification);
+  const verification=orders.filter(o=>o.status==='canva-retry'&&o.canvaVerification);
   return [
+    verification.length?`Canva 待验证 ${verification.length} 单（${idList(verification)}）。`:'',
     unread.length?`素材加载待重试 ${unread.length} 单（${idList(unread)}）。`:'',
     missing.length?`待补素材 ${missing.length} 单（${idList(missing)}），请补齐后在对应订单上重试。`:'',
     failed.length?`失败 ${failed.length} 单（${failed.map(o=>`#${o.orderId} ${o.error}`).join('；')}）。`:'',
@@ -240,11 +245,19 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
   };
   // An interrupted submit may already have reached the remote form. Never replay it automatically.
   for(const order of orders)if(order.status==='submitting'){order.status='failed';order.error='提交结果待复核，请刷新订单状态';}
+  const waitForCanva=(order,operation)=>{
+    order.status='canva-retry';
+    order.canvaVerification=operation;
+    order.error=CANVA_VERIFICATION_HINT;
+    const jpg=operation==='jpg';
+    say(`#${order.orderId} Canva 待验证${jpg?'（保存 JPG）':''}：${CANVA_VERIFICATION_HINT} 请在该单点击「${jpg?'重试保存 JPG':'验证后重试'}」。\n\n`);
+  };
   const attempt=async(order,operation)=>{
     signal.throwIfAborted();
     try { await operation(); }
     catch (error) {
       signal.throwIfAborted();
+      if(ship && isCanvaVerificationError(error))return waitForCanva(order,'artwork');
       if (ship && error instanceof ArtworkListingError && error.retryable) {
         recordListingVerification(order,error);
         if (order.status==='listed') order.listingRetryIndex=order.index;
@@ -294,7 +307,7 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
     const pending=orders.filter(o=>o.status==='shipment-check');
     const blocks=[
       ...[...ready,...pending].filter(o=>!preShipShown.has(o.orderId)).map(o=>[o.preShip?.text,o.logisticsLabel&&`#${o.orderId} 物流：${o.logisticsLabel}`].filter(Boolean).join('\n\n')),
-      pending.length&&`${idList(pending)} 待补齐核对；恢复读取后可回复「重新核对」。`,
+      ...pending.map(o=>`#${o.orderId} 待补齐核对，请点击「重新核对」再继续。`),
       ready.length&&`${idList(ready)} 是否申请运单号？（可直接回复「都申请」「除了 #xxx 都申请」「都不申请」等）`,
     ];
     return blocks.filter(Boolean).join('\n\n');
@@ -357,7 +370,7 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
         try { await renderItem(order,history,workspace,signal,match,event,false,reviewVisual,worker,sharedListings); break; }
         catch(error){
           signal.throwIfAborted();
-          if (error instanceof ArtworkListingError || missingCanvaCause(error)) throw error;
+          if (isCanvaVerificationError(error) || error instanceof ArtworkListingError || missingCanvaCause(error)) throw error;
           const stageName=stages[order.stage]||'生成预览';
           const retryable=tries<1 && !findCanvaCause(error,e=>e.canvaReadRetried || e.code==='CANVA_CREATION_UNCERTAIN') &&
             (isCanvaLoadError(error)||/透明背景/.test(error.message));
@@ -383,7 +396,7 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
       try { await prepareArtwork(order, undefined, worker); break; }
       catch (error) {
         signal.throwIfAborted();
-        if (error instanceof ArtworkListingError || tries >= 1 || !/超时|连接已中断|未就绪|HTTP 5\d\d/.test(error.message)) throw error;
+        if (isCanvaVerificationError(error) || error instanceof ArtworkListingError || tries >= 1 || !/超时|连接已中断|未就绪|HTTP 5\d\d/.test(error.message)) throw error;
         say(`#${order.orderId} ${stages[order.stage] || '读取订单'}遇到瞬时异常（${error.message}），重试一次。\n\n`);
       }
     }
@@ -427,9 +440,12 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
   }
   if(!canInterpretOrderReply(batch,msg,history))return;
   const retrySave=retryableJpgOrder(batch,msg);
+  const retryVerifiedJpg=retrySave?.canvaVerification==='jpg';
+  if(ship && !retrySave && /重试保存\s*JPG/iu.test(msg.text))return say('未找到可重试下载的已确认样品，请核对订单号和样品。');
   if(retrySave){
     retrySave.status='ready';
     delete retrySave.error;
+    delete retrySave.canvaVerification;
     batch.stage='samples';
   }
   const retryFailed = ship && !recheckOrderIds && !correctInscription
@@ -442,6 +458,7 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
         const previous={...order};
         if(['missing-material','canva-retry'].includes(order.status)){
           clearCanvaPageIndexCache(order.projectCards || []);
+          delete order.canvaVerification;
           delete order.preview;
           delete order.selectedTemplate;
           delete order.reviewed;
@@ -617,8 +634,15 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
         say(`正在从 Canva 下载 #${order.orderId} 的 20 × 20 cm JPG。\n\n`);
         for(let i=0;i<order.items.length;i++){
           if (completeSet.has(i)) continue;
-          const files=await exportFiles({history},workspace,signal,order,i);
-          order.files=[...new Set([...order.files,...files])];
+          try {
+            const files=await exportFiles({history},workspace,signal,order,i);
+            order.files=[...new Set([...order.files,...files])];
+          } catch(error) {
+            signal.throwIfAborted();
+            // Only an export reached after sample approval can resume a JPG download.
+            if(isCanvaVerificationError(error))return waitForCanva(order,'jpg');
+            throw error;
+          }
         }
         order.status='saved';order.stage='final';event({type:'workspace-changed'});
         say(`#${order.orderId} 已保存\n${order.files.map(f=>'- '+f).join('\n')}\n\n`);
@@ -667,8 +691,12 @@ export async function runOrderBatch({batch,history,workspace,signal,event,match,
   const skipped=orders.filter(o=>o.status==='skipped');
   const summary=()=>`${failureSummary(orders)}${skipped.length?`跳过 ${idList(skipped)}。`:''}`;
   if((samples || saveSamplesNow) && !submitSavedNow){
-    const saved=orders.filter(o=>o.status==='saved'&&!o.shipmentPrepared&&(!retrySave||o===retrySave));
-    for(const order of saved)await preflight(order);
+    const saved=candidates.filter(o=>o.status==='saved'&&!o.shipmentPrepared);
+    for(const order of saved){
+      // A download retry does not authorize logistics updates during preflight.
+      if(retryVerifiedJpg)order.status='shipment-check';
+      else await preflight(order);
+    }
     const stillReady=orders.filter(o=>o.status==='ready');
     const question=shipmentQuestion();
     const parts=[`已保存 ${saved.length} 单。${summary()}`,question,stillReady.length?`待确认保存：${idList(stillReady)}。`:''].filter(Boolean);
