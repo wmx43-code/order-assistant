@@ -45,7 +45,7 @@ jobs:
       - run: npm ci
       - name: Check Mac browser launch, tab recovery and update preflight
         if: matrix.platform == 'mac'
-        run: node --test lib/edge-launch.test.mjs lib/browser.test.mjs app/main/updater.test.mjs lib/ads.test.mjs lib/etsy-extract.test.mjs app/main/ipc-shops.test.mjs
+        run: node --test lib/edge-launch.test.mjs lib/browser.test.mjs app/main/updater.test.mjs app/main/mac-update-network.test.mjs app/main/mac-resume.test.mjs lib/ads.test.mjs lib/etsy-extract.test.mjs app/main/ipc-shops.test.mjs
       - name: Locate Google Chrome on the Mac runner
         if: matrix.platform == 'mac'
         id: chrome
@@ -60,6 +60,17 @@ jobs:
         run: node .github/scripts/mac-chrome-smoke.mjs
       - name: Build (${{ matrix.platform }})
         run: ${{ matrix.buildCmd }}
+      - name: Package and test the personal Mac source kit in a clean directory
+        if: matrix.platform == 'mac'
+        run: |
+          set -euo pipefail
+          kit=dist/Order-Workbench-Mac-Source.zip
+          git archive --format=zip --prefix=Order-Workbench-Mac/ -o "$kit" HEAD -- \
+            app lib resources package.json package-lock.json .github/scripts/mac-zip.mjs \
+            scripts/build-mac-local.sh electron-builder.yml electron.vite.config.mjs readme.md
+          ditto -xk "$kit" "$RUNNER_TEMP/test-source"
+          /bin/bash "$RUNNER_TEMP/test-source/Order-Workbench-Mac/scripts/build-mac-local.sh"
+          /usr/bin/codesign --verify --strict --deep "$RUNNER_TEMP/Applications/Order Workbench.app"
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.platform }}
@@ -106,6 +117,7 @@ jobs:
           cd release-artifacts
           test -s "Order-Workbench-${GITHUB_REF_NAME#v}-arm64.zip"
           test -s "Order-Workbench-${GITHUB_REF_NAME#v}-x64.zip"
+          test -s Order-Workbench-Mac-Source.zip
           test -s latest-mac.yml
           gh release upload "$GITHUB_REF_NAME" ./*.zip --clobber
           gh release upload "$GITHUB_REF_NAME" latest-mac.yml --clobber

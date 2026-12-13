@@ -342,6 +342,67 @@ test('下载校验发现 SHA-512 不匹配或非法重定向时立即拒绝并�
   }
 });
 
+test('macOS 在解包前复核下载及缓存的 SHA-512，文件变化或丢失时保留当前应用并允许重下', async t => {
+  const zip = Buffer.alloc(140000, 42);
+  const sha = createHash('sha512').update(zip).digest('base64');
+  const name = 'Order-Workbench-1.2.0-arm64.zip';
+  const base = 'https://github.com/wmx43-code/order-assistant/releases/download/v1.2.0/';
+  for (const source of ['download', 'cached-download', 'cached-check', 'missing']) {
+    await t.test(source, async t => {
+      const updatesDir = mkdtempSync(path.join(os.tmpdir(), 'ow-mac-sha-'));
+      t.after(() => rmSync(updatesDir, { recursive: true, force: true }));
+      const file = path.join(updatesDir, name);
+      let downloads = 0, requests = 0, unpacked = 0, starts = 0, quits = 0;
+      const updater = createUpdater({
+        currentVersion: '1.1.0', platform: 'darwin', arch: 'arm64', updatesDir, isPackaged: true,
+        appExecPath: updatesDir.replace(/\\/g, '/') + '/Order Workbench.app/Contents/MacOS/Order Workbench',
+        quitDelayMs: 0, quitApp: () => { quits++; },
+        spawnImpl: () => { starts++; throw Error('unexpected swap'); },
+        runMacTool: async () => { unpacked++; throw Error('test preflight'); },
+        fetchImpl: async url => {
+          requests++;
+          if (url.endsWith('/releases/latest')) return Response.json({
+            tag_name: 'v1.2.0',
+            assets: [name, 'latest-mac.yml'].map(name => ({ name, browser_download_url: base + name })),
+          });
+          if (url.endsWith('/latest-mac.yml')) return new Response(`path: ${name}\nsha512: ${sha}`);
+          downloads++;
+          return new Response(zip);
+        },
+      });
+      if (source === 'cached-check') writeFileSync(file, zip);
+      await updater.check();
+      if (source === 'cached-download') writeFileSync(file, zip);
+      if (source !== 'cached-check') await updater.download();
+      assert.equal(downloads, source.startsWith('cached') ? 0 : 1);
+      assert.equal(updater.status().stage, 'ready');
+      const previousRequests = requests;
+      await assert.rejects(updater.installAndRestart(), /test preflight/);
+      assert.equal(unpacked, 1);
+      if (source === 'missing') rmSync(file);
+      else {
+        const changed = Buffer.from(zip);
+        changed[changed.length - 1] ^= 1;
+        writeFileSync(file, changed);
+      }
+      await assert.rejects(updater.installAndRestart(), /SHA-512.*重新下载/);
+      assert.equal(requests, previousRequests);
+      assert.equal(unpacked, 1);
+      assert.equal(starts, 0);
+      assert.equal(quits, 0);
+      assert.equal(updater.status().stage, 'available');
+      assert.equal(updater.status().verified, false);
+      assert.equal(updater.status().downloadedPath, null);
+      assert.equal(updater.status().percent, 0);
+      const previousDownloads = downloads;
+      assert.equal((await updater.download()).stage, 'ready');
+      assert.equal(downloads, previousDownloads + 1);
+      await assert.rejects(updater.installAndRestart(), /test preflight/);
+      assert.equal(unpacked, 2);
+    });
+  }
+});
+
 test('macOS 打包应用使用 zip 替换脚本实现应用内无缝重启更新', async () => {
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'ow-updater-mac-'));
   try {

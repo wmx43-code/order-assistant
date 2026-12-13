@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, shell } from 'electron';
 import { existsSync } from 'node:fs';
 import { appendFile, open } from 'node:fs/promises';
 import { detectImageBufferFormat } from '../../lib/meishu-ai-image.mjs';
@@ -50,6 +50,7 @@ import { readKefuThreadArchive, readKefuThreadImageDataUrl } from './kefu-thread
 import { listWorkspace, workspacePath } from './workspace.mjs';
 import { configureOrderCache, getOrderDetail, getOrderStates, getStatus, openDxmEdge, browserStatus, browserOpen, serial } from '../tools/orders-tools.mjs';
 import { createUpdater, startUpdateChecks } from './updater.mjs';
+import { macUpdateFetch } from './mac-update-network.mjs';
 import { captionColors, windowChrome } from './window-bar.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -965,6 +966,7 @@ else {
     }
     updater = createUpdater({
       currentVersion: app.getVersion(),
+      fetchImpl: process.platform === 'darwin' ? macUpdateFetch(net) : fetch,
       updatesDir: path.join(app.getPath('userData'), 'updates'),
       appExecPath: process.execPath,
       isPackaged: app.isPackaged,

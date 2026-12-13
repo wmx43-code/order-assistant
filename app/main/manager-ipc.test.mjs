@@ -32,6 +32,7 @@ test('管家派单 IPC', async t => {
     '../scripts/prepare-ui.mjs': { prepareUi: async () => {} },
     '../tools/warehouse-tools.mjs': { moveWarehouseOrders: options=>moveOrders(options) },
     electron:{
+      net:{request(){ throw Error('IPC 测试不应访问更新网络'); }},
       app:{requestSingleInstanceLock:()=>true, whenReady:()=>Promise.resolve(), getPath:()=>dir, getVersion:()=>'1.0.0', on() {}},
       Menu:{buildFromTemplate:()=>({}), setApplicationMenu() {}},
       BrowserWindow:class {webContents=sender; once() {} isDestroyed() {return false;} loadFile(file) {frame.url=pathToFileURL(file).href; ready.resolve();}},

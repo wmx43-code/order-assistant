@@ -21,6 +21,11 @@ const pkg = JSON.parse(readFileSync('package.json','utf8'));
 const config = yaml.load(readFileSync('electron-builder.yml','utf8'));
 assert.equal(process.platform,'darwin','Mac releases require native codesign and ditto');
 assert(config.mac.identity && config.mac.forceCodeSigning, 'Refusing to build an unsigned Mac update');
+const personal = process.argv.includes('--personal');
+if (personal) {
+  assert(['arm64','x64'].includes(process.arch), '只支持 Apple 芯片或 Intel Mac');
+  assert.equal(config.mac.identity, '-', '个人构建仅使用本机临时签名');
+}
 const output = resolve('dist');
 const files = [];
 function run(cmd, args, cwd = process.cwd()) {
@@ -67,6 +72,7 @@ function verifyBundle(app,arch) {
   assert.equal(appPkg.version,pkg.version);
   assert(extractFile(archive,appPkg.main.replace(/^\.\//,'')).length>0);
   for (const skill of readdirSync('app/skills')) {
+    if (!statSync(join('app/skills',skill)).isDirectory()) continue;
     assert(readFileSync(join(res,'skills',skill,'SKILL.md')).equals(readFileSync(join('app/skills',skill,'SKILL.md'))));
   }
   // Exercise the packaged runtime and its bundled native dependencies, without
@@ -78,13 +84,14 @@ function verifyBundle(app,arch) {
   }
 }
 
-for (const arch of ['arm64','x64']) {
+for (const arch of personal ? [process.arch] : ['arm64','x64']) {
   // Install the target's native sharp and libvips separately for each architecture.
   const stage='mac-source-'+arch;
   const build='mac-output-'+arch;
   mkdirSync(stage);
   for (const file of ['package.json','package-lock.json','out']) cpSync(file,join(stage,file),{recursive:true});
-  run('npm',['ci','--omit=dev','--ignore-scripts','--os=darwin','--cpu='+arch],stage);
+  run('npm',['ci','--omit=dev','--ignore-scripts','--os=darwin','--cpu='+arch,
+    ...(personal ? ['--no-audit','--no-fund'] : [])],stage);
   run('node_modules/.bin/electron-builder',['--config','electron-builder.yml','--mac','dir','--'+arch,
     '--publish','never','--config.npmRebuild=false','--config.electronVersion='+pkg.devDependencies.electron,
     '--config.directories.app='+stage,'--config.directories.output='+build]);
@@ -96,14 +103,16 @@ for (const arch of ['arm64','x64']) {
   run('/usr/bin/ditto',['-c','-k','--keepParent',name,zip],parent);
   const extracted=await prepareMacUpdate(zip,resolve(build),arch,pkg.version);
   verifyBundle(extracted,arch);
-  files.push({url,sha512:createHash('sha512').update(readFileSync(zip)).digest('base64'),size:statSync(zip).size});
+  if (!personal) files.push({url,sha512:createHash('sha512').update(readFileSync(zip)).digest('base64'),size:statSync(zip).size});
   console.log('Verified',url);
 }
-const manifest=yaml.dump({version:pkg.version,files,path:files[0].url,sha512:files[0].sha512,releaseDate:new Date().toISOString()},{lineWidth:-1});
-const assets=files.map(({url})=>({name:url,browser_download_url:'https://github.com/'+url}));
-for (const [i,arch] of ['arm64','x64'].entries()) {
-  const asset=pickInAppAsset(assets,'darwin',arch);
-  assert.equal(asset.name,files[i].url);
-  assert.equal(parseManifestSha512(manifest,asset.name),files[i].sha512);
+if (!personal) {
+  const manifest=yaml.dump({version:pkg.version,files,path:files[0].url,sha512:files[0].sha512,releaseDate:new Date().toISOString()},{lineWidth:-1});
+  const assets=files.map(({url})=>({name:url,browser_download_url:'https://github.com/'+url}));
+  for (const [i,arch] of ['arm64','x64'].entries()) {
+    const asset=pickInAppAsset(assets,'darwin',arch);
+    assert.equal(asset.name,files[i].url);
+    assert.equal(parseManifestSha512(manifest,asset.name),files[i].sha512);
+  }
+  writeFileSync(join(output,'latest-mac.yml'),manifest);
 }
-writeFileSync(join(output,'latest-mac.yml'),manifest);

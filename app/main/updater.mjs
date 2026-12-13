@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { createWriteStream, accessSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { lstat, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createReadStream, createWriteStream, accessSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lstat, mkdtemp, open, rm } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -217,16 +218,18 @@ function safeUnlink(filePath) {
 }
 
 async function hashFileSha512(filePath) {
-  const buf = await readFile(filePath);
-  return createHash('sha512').update(buf).digest('base64');
+  const hash = createHash('sha512');
+  for await (const chunk of createReadStream(filePath)) hash.update(chunk);
+  return hash.digest('base64');
 }
 
 async function fetchAllowed(url, fetchImpl, { headers = {}, signal } = {}) {
   let currentUrl = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    if (!isAllowedUpdateUrl(currentUrl)) throw Error(`已拦截非授权更新地址：${currentUrl}`);
+    if (!isAllowedUpdateUrl(currentUrl)) throw Error('已拦截非授权更新地址');
     const res = await fetchImpl(currentUrl, { headers, signal, redirect: 'manual' });
     if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel?.().catch(() => {});
       const loc = res.headers?.get?.('location');
       if (!loc) throw Error(`更新下载重定向缺少目标地址（HTTP ${res.status}）`);
       currentUrl = new URL(loc, currentUrl).toString();
@@ -263,6 +266,78 @@ async function* iterateBody(res) {
     return;
   }
   throw Error('响应体不可读取');
+}
+
+// A versioned partial file is never installed. Verify the SHA-512 of the
+// entire file (including bytes from a previous run) before renaming it.
+async function downloadMacPart({ partPath, expectedSize, request, signal, progress }) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    signal.throwIfAborted();
+    const partial = await lstat(partPath).catch(() => null);
+    if (partial && !partial.isFile()) throw Error('更新缓存文件异常，请检查更新目录');
+    let offset = partial?.size || 0;
+    if (expectedSize && offset === expectedSize) return offset;
+    if (expectedSize && offset > expectedSize) offset = 0;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 45000);
+    const active = AbortSignal.any([signal, controller.signal]);
+    let retryable = true;
+    try {
+      const response = await request(offset, active);
+      timeout.refresh();
+      const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(response.headers?.get?.('content-range') || '');
+      if (response.status === 206) {
+        if (!range || Number(range[1]) !== offset || Number(range[2]) !== Number(range[3]) - 1 ||
+          (expectedSize && Number(range[3]) !== expectedSize)) {
+          await response.body?.cancel?.().catch(() => {});
+          retryable = false;
+          safeUnlink(partPath);
+          throw Error('更新下载的续传范围与安装包不符，请重新下载');
+        }
+      } else if (response.status === 200) {
+        offset = 0; // The server ignored Range. Truncate instead of appending.
+      } else {
+        await response.body?.cancel?.().catch(() => {});
+        if (response.status === 416) safeUnlink(partPath);
+        retryable = [408,416,502,503,504].includes(response.status);
+        throw Error('下载安装包失败（HTTP ' + response.status + '）');
+      }
+      const length = Number(response.headers?.get?.('content-length') || 0);
+      const total = expectedSize || (response.status === 206 ? Number(range[3]) : length);
+      const start = Date.now();
+      let bytes = offset, last = 0;
+      const file = await open(partPath, offset ? 'a' : 'w');
+      try {
+        for await (const chunk of iterateBody(response)) {
+          active.throwIfAborted();
+          timeout.refresh();
+          bytes += chunk.length;
+          if (total && bytes > total) throw Error('安装包数据超出预期大小');
+          await file.writeFile(chunk);
+          const now = Date.now();
+          if (now - last >= 150 || bytes === total) {
+            progress(bytes, total, Math.round((bytes - offset) * 1000 / Math.max(100, now - start)));
+            last = now;
+          }
+        }
+      } finally {
+        await file.close();
+      }
+      if (total && bytes !== total) throw Error('安装包下载中断');
+      return bytes;
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!retryable || ['ENOSPC','EACCES','EPERM'].includes(error.code) || /非授权|重定向/.test(error.message)) throw error;
+      if (attempt === 2) {
+        const detail = controller.signal.aborted ? '下载连接超时' : error.message;
+        throw Error('Mac 更新下载中断，点击重试可继续下载。' + detail);
+      }
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
+    }
+    await delay(500 * (attempt + 1), undefined, {signal});
+  }
 }
 
 function writeChunk(stream, chunk) {
@@ -332,6 +407,7 @@ export function createUpdater({
   let activeAbort = null;
   let manifestUrl = null;
   let assetSize = 0;
+  let verifiedMacSha512 = null;
 
   let latestState = {
     currentVersion,
@@ -359,6 +435,7 @@ export function createUpdater({
   }
 
   function updateState(patch, notify = true) {
+    if (patch.verified === false) verifiedMacSha512 = null;
     latestState = { ...latestState, ...patch };
     if (notify && typeof onStatus === 'function') {
       try {
@@ -370,17 +447,18 @@ export function createUpdater({
     return status();
   }
 
-  async function fetchExpectedSha512(assetName, signal) {
+  async function fetchExpectedSha512(assetName, signal, strict = false) {
     if (!manifestUrl || !isAllowedUpdateUrl(manifestUrl)) return null;
     try {
       const res = await fetchAllowed(manifestUrl, fetchImpl, {
         headers: { 'User-Agent': `Order-Workbench/${currentVersion}` },
         signal,
       });
-      if (!res.ok) return null;
+      if (!res.ok) throw Error('HTTP ' + res.status);
       const yamlText = await res.text();
       return parseManifestSha512(yamlText, assetName);
-    } catch {
+    } catch (error) {
+      if (strict) throw Error('读取 Mac 更新校验清单失败。' + error.message);
       return null;
     }
   }
@@ -403,6 +481,8 @@ export function createUpdater({
     try {
       for (const name of readdirSync(updatesDir)) {
         const full = path.join(updatesDir, name);
+        const partial = platform === 'darwin' && /^Order-Workbench-(\d+\.\d+\.\d+)-(arm64|x64)\.zip\.part$/i.exec(name);
+        if (partial && partial[2] === arch && isNewerVersion(partial[1], currentVersion)) continue;
         if (name.endsWith('.part') || name === 'apply-macos-update.sh') {
           safeUnlink(full);
           removed += 1;
@@ -460,13 +540,14 @@ export function createUpdater({
       if (!res.ok) throw Error(`GitHub API 返回 HTTP ${res.status}`);
       const release = await res.json();
       const latestVersion = String(release.tag_name || release.name || '').replace(/^v/i, '').trim();
-      const hasUpdate = isNewerVersion(latestVersion, currentVersion);
+      const newer = isNewerVersion(latestVersion, currentVersion);
       const asset = pickInAppAsset(release.assets, platform, arch);
       const manifestAsset = pickManifestAsset(release.assets, platform);
       const releaseUrl = isAllowedUpdateUrl(release.html_url) ? release.html_url : RELEASES_URL;
       const downloadUrl = asset && isAllowedUpdateUrl(asset.browser_download_url) ? asset.browser_download_url : null;
       manifestUrl = manifestAsset && isAllowedUpdateUrl(manifestAsset.browser_download_url) ? manifestAsset.browser_download_url : null;
       assetSize = Number(asset?.size) > 0 ? Number(asset.size) : 0;
+      const hasUpdate = newer && (platform !== 'darwin' || Boolean(downloadUrl && (manifestUrl || !updatesDir)));
 
       let stage = hasUpdate ? 'available' : 'idle';
       let downloadedPath = null;
@@ -483,6 +564,7 @@ export function createUpdater({
             try {
               const actualSha = await hashFileSha512(cachedPath);
               if (actualSha === expectedSha) {
+                if (platform === 'darwin') verifiedMacSha512 = expectedSha;
                 stage = 'ready';
                 downloadedPath = cachedPath;
                 downloadedBytes = assetSize;
@@ -516,7 +598,7 @@ export function createUpdater({
         speedBps: 0,
         downloadedPath,
         verified,
-        inAppSupported: Boolean(updatesDir && downloadUrl),
+        inAppSupported: Boolean(updatesDir && downloadUrl && (platform !== 'darwin' || manifestUrl)),
       });
     } catch (error) {
       return updateState({
@@ -569,36 +651,64 @@ export function createUpdater({
         error: null,
       });
 
-      const expectedShaPromise = fetchExpectedSha512(safeName, signal);
-
-      if (existsSync(finalPath)) {
-        const expectedSha = await expectedShaPromise;
-        if (expectedSha) {
-          try {
-            const actualSha = await hashFileSha512(finalPath);
-            if (actualSha === expectedSha) {
-              return updateState({
-                stage: 'ready',
-                downloadedBytes: assetSize,
-                totalBytes: assetSize,
-                percent: 100,
-                speedBps: 0,
-                downloadedPath: finalPath,
-                verified: true,
-                error: null,
-              });
-            }
-          } catch {
-            // re-download below
-          }
-        }
-        safeUnlink(finalPath);
-      }
-
-      safeUnlink(partPath);
+      const mac = platform === 'darwin';
       let fileStream = null;
-
       try {
+        const manifestSignal = mac ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : signal;
+        const expectedShaPromise = fetchExpectedSha512(safeName, manifestSignal, mac);
+        const macDigest = mac ? await expectedShaPromise : null;
+        if (mac && !macDigest) throw Error('未取得此安装包的 SHA-512 校验值，请稍后重试');
+        signal.throwIfAborted();
+
+        if (existsSync(finalPath)) {
+          const expectedSha = await expectedShaPromise;
+          if (expectedSha) {
+            try {
+              const actualSha = await hashFileSha512(finalPath);
+              if (actualSha === expectedSha) {
+                if (platform === 'darwin') verifiedMacSha512 = expectedSha;
+                return updateState({
+                  stage: 'ready',
+                  downloadedBytes: assetSize,
+                  totalBytes: assetSize,
+                  percent: 100,
+                  speedBps: 0,
+                  downloadedPath: finalPath,
+                  verified: true,
+                  error: null,
+                });
+              }
+            } catch {
+              // re-download below
+            }
+          }
+          safeUnlink(finalPath);
+        }
+
+        if (mac) {
+          const bytes = await downloadMacPart({
+            partPath, expectedSize: assetSize, signal,
+            request: (offset, active) => fetchAllowed(latestState.downloadUrl, fetchImpl, {
+              headers: { 'User-Agent': `Order-Workbench/${currentVersion}`, ...(offset && { Range: 'bytes=' + offset + '-' }) },
+              signal: active,
+            }),
+            progress: (downloadedBytes, totalBytes, speedBps) => updateState({
+              stage: 'downloading', downloadedBytes, totalBytes, speedBps,
+              percent: totalBytes ? Math.min(99, Math.round(downloadedBytes / totalBytes * 100)) : 0,
+            }),
+          });
+          updateState({stage:'verifying', downloadedBytes:bytes, totalBytes:bytes, percent:99, speedBps:0});
+          const digest = await hashFileSha512(partPath);
+          signal.throwIfAborted();
+          if (digest !== macDigest) {
+            safeUnlink(partPath);
+            throw Error('安装包完整性校验失败（SHA-512 不匹配），请重试');
+          }
+          renameSync(partPath, finalPath);
+          verifiedMacSha512 = digest;
+          return updateState({stage:'ready', downloadedPath:finalPath, verified:true, percent:100, error:null});
+        }
+        safeUnlink(partPath);
         const res = await fetchAllowed(latestState.downloadUrl, fetchImpl, {
           headers: { 'User-Agent': `Order-Workbench/${currentVersion}` },
           signal,
@@ -656,7 +766,6 @@ export function createUpdater({
 
         safeUnlink(finalPath);
         renameSync(partPath, finalPath);
-
         return updateState({
           stage: 'ready',
           downloadedBytes,
@@ -675,8 +784,8 @@ export function createUpdater({
             // ignore
           }
         }
-        safeUnlink(partPath);
         const aborted = signal.aborted || error?.name === 'AbortError';
+        if (!mac || aborted) safeUnlink(partPath);
         if (aborted) {
           return updateState({
             stage: 'available',
@@ -728,11 +837,26 @@ export function createUpdater({
 
   async function installAndRestart() {
     const filePath = latestState.downloadedPath;
-    if (latestState.stage !== 'ready' || !latestState.verified || !filePath || !existsSync(filePath)) {
+    if (latestState.stage !== 'ready' || !latestState.verified || !filePath || (platform !== 'darwin' && !existsSync(filePath))) {
       throw Error('安装包尚未就绪，请先下载更新');
     }
 
     updateState({ stage: 'installing', error: null });
+
+    // Installation may be requested long after download. Recheck the exact digest
+    // that originally passed validation, including when the Mac is now offline.
+    if (platform === 'darwin') {
+      const actualSha = await hashFileSha512(filePath).catch(() => null);
+      if (!actualSha || actualSha !== verifiedMacSha512) {
+        const error = 'macOS 安装包已变更或无法读取，SHA-512 复核失败。已保留当前版本，请重新下载。';
+        if (actualSha) safeUnlink(filePath);
+        updateState({
+          stage: 'available', error, downloadedPath: null, verified: false,
+          downloadedBytes: 0, percent: 0, speedBps: 0,
+        });
+        throw Error(error);
+      }
+    }
 
     try {
       if (platform === 'win32') {
@@ -783,6 +907,9 @@ export function createUpdater({
           }
           scheduleQuit();
           return { ok: true, mode: 'macos-zip-swap', path: filePath, appBundle };
+        }
+        if (isPackaged) {
+          throw Error('当前位置不支持自动替换。请先退出应用，将它移到可写的「应用程序」文件夹，再打开并重试。');
         }
         if (openPath) {
           const error = await openPath(filePath);
