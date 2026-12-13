@@ -35,7 +35,12 @@ nsis:
 mac:
   icon: resources/icon.png
   category: public.app-category.productivity
-  identity: null
+  # Personal builds use an ad-hoc signature. This seals the bundle, without Apple notarization.
+  identity: "-"
+  forceCodeSigning: true
+  hardenedRuntime: true
+  strictVerify: true
+  notarize: false
   target:
     - target: dmg
       arch:

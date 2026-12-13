@@ -1,12 +1,11 @@
 name: Build optional Mac disk images
 
-# The in-app updater receives both verified ZIPs in release.yml.
-# Only the extra drag-to-install disk images need a native macOS runner.
+# Reuse the release ZIPs so the optional DMGs contain the same signed application.
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag (e.g. v1.2.14)
+        description: Existing ad-hoc signed release tag (e.g. v1.2.20)
         required: true
         type: string
 
@@ -15,29 +14,30 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: refs/tags/${{ inputs.tag }}
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - name: Confirm version and release
+      - name: Create disk images from verified Mac releases
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "$TAG" = "v$(node -p 'require("./package.json").version')"
-          gh release view "$TAG" --json tagName
-      - run: npm ci
-      - run: npm run build:mac -- dmg --arm64 --x64 --publish never
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          mkdir dist
+          for arch in arm64 x64; do
+            base="Order-Workbench-${TAG#v}-$arch"
+            gh release download "$TAG" --pattern "$base.zip"
+            ditto -xk "$base.zip" "$arch"
+            app="$arch/Order Workbench.app"
+            test -s "$app/Contents/_CodeSignature/CodeResources"
+            codesign --verify --deep --strict "$app"
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = com.wmx43code.orderworkbench
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "${TAG#v}"
+            ln -s /Applications "$arch/Applications"
+            hdiutil create -srcfolder "$arch" -volname "Order Workbench" -format UDZO "dist/$base.dmg"
+            hdiutil verify "dist/$base.dmg"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: mac-disk-images

@@ -1,4 +1,4 @@
-// The desktop updater uses ZIPs. DMGs still require the native macOS workflow.
+// Build, sign, then verify the exact ZIPs installed by the macOS updater.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -7,7 +7,7 @@ import { resolve, join } from 'node:path';
 import { extractFile, getRawHeader } from '@electron/asar';
 import plist from 'plist';
 import yaml from 'js-yaml';
-import { parseManifestSha512, pickInAppAsset } from '../../app/main/updater.mjs';
+import { parseManifestSha512, pickInAppAsset, prepareMacUpdate } from '../../app/main/updater.mjs';
 
 // Surface the failing bundle check on the Actions summary, even without log access.
 process.on('uncaughtException', error => {
@@ -19,7 +19,8 @@ process.on('uncaughtException', error => {
 
 const pkg = JSON.parse(readFileSync('package.json','utf8'));
 const config = yaml.load(readFileSync('electron-builder.yml','utf8'));
-assert.equal(config.mac.identity,null,'Use a Mac runner for signed releases');
+assert.equal(process.platform,'darwin','Mac releases require native codesign and ditto');
+assert(config.mac.identity && config.mac.forceCodeSigning, 'Refusing to build an unsigned Mac update');
 const output = resolve('dist');
 const files = [];
 function run(cmd, args, cwd = process.cwd()) {
@@ -50,6 +51,10 @@ function verifyBundle(app,arch) {
   const libs=join(native,'sharp-libvips-darwin-'+arch,'lib');
   const lib=readdirSync(libs).find(name=>name.endsWith('.dylib'));
   assert(lib,'Missing Darwin libvips');
+  // Explicitly validate Mach-O libraries under Resources in addition to the app seal.
+  for (const file of [addon, join(libs,lib)]) {
+    run('/usr/bin/codesign',['--verify','--strict','--verbose=2',file]);
+  }
   for (const file of [binary,join(framework,'Electron Framework'),addon,join(libs,lib)]) {
     const description=execFileSync('file',['-Lb',file],{encoding:'utf8'});
     assert.match(description,/Mach-O/);
@@ -64,10 +69,17 @@ function verifyBundle(app,arch) {
   for (const skill of readdirSync('app/skills')) {
     assert(readFileSync(join(res,'skills',skill,'SKILL.md')).equals(readFileSync(join('app/skills',skill,'SKILL.md'))));
   }
+  // Exercise the packaged runtime and its bundled native dependencies, without
+  // opening a workbench, connecting to a shop, or running any automations.
+  if (arch===process.arch) {
+    const sharp=join(res,'app.asar.unpacked','node_modules','sharp');
+    run('/usr/bin/env',['ELECTRON_RUN_AS_NODE=1',binary,'-e',
+      'console.log(require(process.argv[1]).versions.vips)',sharp]);
+  }
 }
 
 for (const arch of ['arm64','x64']) {
-  // Install the target's native sharp and libvips, independently of the Linux build tools.
+  // Install the target's native sharp and libvips separately for each architecture.
   const stage='mac-source-'+arch;
   const build='mac-output-'+arch;
   mkdirSync(stage);
@@ -80,11 +92,10 @@ for (const arch of ['arm64','x64']) {
   const name=config.productName+'.app';
   const url='Order-Workbench-'+pkg.version+'-'+arch+'.zip';
   const zip=join(output,url);
-  // Preserve executable permissions and framework symlinks for macOS ditto.
-  run('zip',['-qry',zip,name],parent);
-  const check=join(build,'extracted');
-  run('unzip',['-q',zip,'-d',check]);
-  verifyBundle(join(check,name),arch);
+  // Keep framework symlinks, executable permissions and the signed resource seal.
+  run('/usr/bin/ditto',['-c','-k','--keepParent',name,zip],parent);
+  const extracted=await prepareMacUpdate(zip,resolve(build),arch,pkg.version);
+  verifyBundle(extracted,arch);
   files.push({url,sha512:createHash('sha512').update(readFileSync(zip)).digest('base64'),size:statSync(zip).size});
   console.log('Verified',url);
 }

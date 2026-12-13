@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -90,6 +91,9 @@ test('按平台和架构挑选对应安装包资产', () => {
   assert.equal(pickInAppAsset(assets, 'win32', 'x64')?.name, 'Order-Workbench-Setup-1.1.0-x64.exe');
   assert.equal(pickInAppAsset(assets, 'darwin', 'arm64')?.name, 'Order-Workbench-1.1.0-arm64.zip');
   assert.equal(pickInAppAsset(assets, 'darwin', 'x64')?.name, 'Order-Workbench-1.1.0-x64.zip');
+  const intelOnly = assets.filter(asset => asset.name.includes('x64'));
+  assert.equal(pickInAppAsset(intelOnly, 'darwin', 'arm64'), null);
+  assert.equal(pickReleaseAsset(intelOnly, 'darwin', 'arm64'), null);
 });
 
 test('解析 latest.yml 与 latest-mac.yml 中的 SHA-512 摘要', () => {
@@ -350,6 +354,8 @@ test('macOS 打包应用使用 zip 替换脚本实现应用内无缝重启更新
     const zipBytes = Buffer.from('PK\x03\x04fake-mac-app-zip');
     const sha512 = createHash('sha512').update(zipBytes).digest('base64');
     const spawns = [];
+    let fault = '', staging;
+    const tools = [];
     let quitCalled = false;
 
     const updater = createUpdater({
@@ -361,9 +367,37 @@ test('macOS 打包应用使用 zip 替换脚本实现应用内无缝重启更新
       isPackaged: true,
       pid: 4242,
       quitDelayMs: 0,
+      runMacTool: async (cmd, args) => {
+        tools.push(cmd);
+        if (cmd === '/usr/bin/ditto') {
+          assert.equal(args[0], '-xk');
+          staging = path.dirname(args[2]);
+          const signature = path.join(args[2], 'Order Workbench.app', 'Contents', '_CodeSignature');
+          mkdirSync(signature, { recursive: true });
+          if (fault !== 'missing') writeFileSync(path.join(signature, 'CodeResources'), 'test');
+        } else if (cmd === '/usr/libexec/PlistBuddy') {
+          return { stdout: {
+            'Print :CFBundleIdentifier': fault === 'id' ? 'other' : 'com.wmx43code.orderworkbench',
+            'Print :CFBundleShortVersionString': fault === 'version' ? '1.0.0' : '1.2.0',
+            'Print :CFBundleExecutable': 'Order Workbench',
+          }[args[1]] + '\n' };
+        } else if (cmd === '/usr/bin/file') {
+          return { stdout: 'Mach-O 64-bit executable ' + (fault === 'arch' ? 'x86_64' : 'arm64') };
+        } else {
+          assert.equal(cmd, '/usr/bin/codesign');
+          assert.deepEqual(args.slice(0, 3), ['--verify', '--deep', '--strict']);
+          if (fault === 'signature') throw Error('invalid signature');
+        }
+      },
       spawnImpl: (cmd, args, opts) => {
-        spawns.push({ cmd, args, opts });
-        return { unref() {} };
+        const child = new EventEmitter();
+        child.unref = () => {};
+        queueMicrotask(() => {
+          if (fault === 'spawn') return child.emit('error', Error('spawn failed'));
+          spawns.push({ cmd, args, opts });
+          child.emit('spawn');
+        });
+        return child;
       },
       quitApp: () => { quitCalled = true; },
       fetchImpl: async url => {
@@ -419,6 +453,19 @@ test('macOS 打包应用使用 zip 替换脚本实现应用内无缝重启更新
     assert.equal(downloaded.stage, 'ready');
     assert.equal(downloaded.verified, true);
 
+    for (const [problem, message] of [
+      ['missing', /缺少应用根签名/], ['id', /CFBundleIdentifier/], ['version', /CFBundleShortVersionString/],
+      ['arch', /架构不匹配/], ['signature', /invalid signature/], ['spawn', /spawn failed/],
+    ]) {
+      fault = problem;
+      await assert.rejects(updater.installAndRestart(), message);
+      assert.equal(quitCalled, false);
+      assert.equal(spawns.length, 0);
+      assert.equal(updater.status().stage, 'ready');
+      assert.equal(existsSync(staging), false);
+    }
+    fault = '';
+    tools.length = 0;
     const installRes = await updater.downloadAndRestart();
     assert.equal(installRes.ok, true);
     assert.equal(installRes.mode, 'macos-zip-swap');
@@ -427,6 +474,13 @@ test('macOS 打包应用使用 zip 替换脚本实现应用内无缝重启更新
     assert.equal(spawns[0].args[1], '4242');
     assert.equal(spawns[0].args[2], downloaded.downloadedPath);
     assert.equal(spawns[0].args[3], fakeAppBundle);
+    assert.equal(spawns[0].args[4], staging);
+    assert.equal(tools.at(-1), '/usr/bin/codesign');
+    const script = readFileSync(spawns[0].args[0], 'utf8');
+    assert.doesNotMatch(script, /xattr|quarantine/);
+    assert.match(script, /if kill -0 .*then exit 1/);
+    assert.match(script, /mv "\$BACKUP_PATH" "\$APP_PATH"/);
+    assert.ok(script.indexOf('if ! /usr/bin/open') < script.indexOf('rm -rf "$BACKUP_PATH"'));
     assert.equal(quitCalled, true);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });

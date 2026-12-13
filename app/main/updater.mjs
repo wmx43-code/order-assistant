@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { createWriteStream, accessSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 
 export const GITHUB_REPO = 'wmx43-code/order-assistant';
 const RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
@@ -14,33 +15,65 @@ set -e
 PID="$1"
 ZIP_PATH="$2"
 APP_PATH="$3"
-WORK_DIR="$(mktemp -d "\${TMPDIR:-/tmp}/order-workbench-update.XXXXXX")"
-BACKUP_PATH="\${APP_PATH}.bak.$$"
-cleanup() { rm -rf "$WORK_DIR"; }
+WORK_DIR="$4"
+NEW_APP="$WORK_DIR/unpacked/Order Workbench.app"
+BACKUP_PATH="$WORK_DIR/previous.app"
+cleanup() {
+  if [ -d "$BACKUP_PATH" ]; then
+    [ ! -e "$APP_PATH" ] || return 0
+    mv "$BACKUP_PATH" "$APP_PATH" || return 0
+    /usr/bin/open "$APP_PATH" || true
+  fi
+  rm -rf "$WORK_DIR"
+}
 trap cleanup EXIT
 i=0
 while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 150 ]; do
   sleep 0.2
   i=$((i + 1))
 done
-/usr/bin/ditto -xk "$ZIP_PATH" "$WORK_DIR"
-NEW_APP="$(find "$WORK_DIR" -maxdepth 2 -name "*.app" -type d | head -n 1)"
-if [ -z "$NEW_APP" ]; then
+if kill -0 "$PID" 2>/dev/null; then exit 1; fi
+mv "$APP_PATH" "$BACKUP_PATH"
+mv "$NEW_APP" "$APP_PATH"
+if ! /usr/bin/open "$APP_PATH"; then
+  mv "$APP_PATH" "$NEW_APP"
   exit 1
 fi
-if [ -d "$APP_PATH" ]; then
-  mv "$APP_PATH" "$BACKUP_PATH"
-fi
-if mv "$NEW_APP" "$APP_PATH"; then
-  rm -rf "$BACKUP_PATH"
-  /usr/bin/xattr -dr com.apple.quarantine "$APP_PATH" 2>/dev/null || true
-  rm -f "$ZIP_PATH"
-  /usr/bin/open "$APP_PATH"
-else
-  [ -d "$BACKUP_PATH" ] && mv "$BACKUP_PATH" "$APP_PATH"
-  exit 1
-fi
+rm -rf "$BACKUP_PATH"
+rm -f "$ZIP_PATH"
 `;
+
+// Also used by the macOS release job on the final ZIP before publishing the manifest.
+export async function prepareMacUpdate(zip, workDir, arch, version, run = promisify(execFile)) {
+  const unpacked = path.join(workDir, 'unpacked');
+  const app = path.join(unpacked, 'Order Workbench.app');
+  const contents = path.join(app, 'Contents');
+  const options = { timeout: 120000 };
+  try {
+    if (!['arm64', 'x64'].includes(arch)) throw Error('不支持的 Mac 架构');
+    await run('/usr/bin/ditto', ['-xk', zip, unpacked], options);
+    if (!(await lstat(app)).isDirectory()) throw Error('应用目录异常');
+    const seal = await lstat(path.join(contents, '_CodeSignature', 'CodeResources')).catch(() => null);
+    if (!seal?.isFile() || !seal.size) throw Error('缺少应用根签名');
+    const plist = path.join(contents, 'Info.plist');
+    for (const [key, expected] of [
+      ['CFBundleIdentifier', 'com.wmx43code.orderworkbench'],
+      ['CFBundleShortVersionString', version],
+      ['CFBundleExecutable', 'Order Workbench'],
+    ]) {
+      const { stdout } = await run('/usr/libexec/PlistBuddy', ['-c', 'Print :' + key, plist], options);
+      if (stdout.trim() !== expected) throw Error(key + ' 不匹配');
+    }
+    const { stdout } = await run('/usr/bin/file', ['-b', path.join(contents, 'MacOS', 'Order Workbench')], options);
+    if (!/Mach-O/.test(stdout) || !(arch === 'arm64' ? /\barm64\b/ : /\bx86_64\b/).test(stdout)) {
+      throw Error('应用架构不匹配');
+    }
+    await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app], options);
+    return app;
+  } catch (err) {
+    throw Error('macOS 更新包检查失败，已保留当前版本。' + err.message);
+  }
+}
 
 export function parseSemver(raw) {
   const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(String(raw || '').trim());
@@ -84,10 +117,10 @@ export function pickReleaseAsset(assets = [], platform = process.platform, arch 
     );
   }
   if (platform === 'darwin') {
+    if (!['arm64', 'x64'].includes(arch)) return null;
     return (
       list.find(a => /\.dmg$/i.test(a.name) && archPattern.test(a.name)) ||
       list.find(a => /\.zip$/i.test(a.name) && archPattern.test(a.name)) ||
-      list.find(a => /\.dmg$/i.test(a.name)) ||
       null
     );
   }
@@ -99,11 +132,10 @@ export function pickInAppAsset(assets = [], platform = process.platform, arch = 
   if (!list.length) return null;
   const archPattern = arch === 'arm64' ? /arm64|aarch64/i : /x64|amd64|x86_64/i;
   if (platform === 'darwin') {
+    if (!['arm64', 'x64'].includes(arch)) return null;
     return (
       list.find(a => /\.zip$/i.test(a.name) && archPattern.test(a.name)) ||
       list.find(a => /\.dmg$/i.test(a.name) && archPattern.test(a.name)) ||
-      list.find(a => /\.zip$/i.test(a.name)) ||
-      list.find(a => /\.dmg$/i.test(a.name)) ||
       null
     );
   }
@@ -292,6 +324,7 @@ export function createUpdater({
   openPath,
   onStatus,
   spawnImpl = spawn,
+  runMacTool,
   quitApp,
 } = {}) {
   let activeDownloadPromise = null;
@@ -729,18 +762,31 @@ export function createUpdater({
           }
         }
         if (canSwapBundle && updatesDir) {
-          const scriptPath = path.join(updatesDir, 'apply-macos-update.sh');
-          writeFileSync(scriptPath, MACOS_UPDATE_SCRIPT, { mode: 0o700 });
-          const child = spawnImpl('/bin/sh', [scriptPath, String(pid), filePath, appBundle], {
-            detached: true,
-            stdio: 'ignore',
-          });
-          child?.unref?.();
+          // Keep the staged bundle and rollback copy on the installed app's volume.
+          const workDir = await mkdtemp(path.join(path.dirname(appBundle), '.order-workbench-update-'));
+          try {
+            await prepareMacUpdate(filePath, workDir, arch, latestState.latestVersion, runMacTool);
+            const scriptPath = path.join(workDir, 'apply-macos-update.sh');
+            writeFileSync(scriptPath, MACOS_UPDATE_SCRIPT, { mode: 0o700 });
+            const child = spawnImpl('/bin/sh', [scriptPath, String(pid), filePath, appBundle, workDir], {
+              detached: true,
+              stdio: 'ignore',
+            });
+            await new Promise((resolve, reject) => {
+              child.once('spawn', resolve);
+              child.once('error', reject);
+            });
+            child.unref();
+          } catch (err) {
+            await rm(workDir, { recursive: true, force: true }).catch(() => {});
+            throw err;
+          }
           scheduleQuit();
           return { ok: true, mode: 'macos-zip-swap', path: filePath, appBundle };
         }
         if (openPath) {
-          await openPath(filePath);
+          const error = await openPath(filePath);
+          if (error) throw Error(error);
           return { ok: true, mode: 'open-file', path: filePath };
         }
         throw Error('无法自动替换当前目录的 macOS 应用，请手动打开下载的安装包');
