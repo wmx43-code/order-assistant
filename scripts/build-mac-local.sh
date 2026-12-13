@@ -101,11 +101,11 @@ for dir in "$node_bin" "${bins[@]}"; do
   break
 done
 if [[ -z "$npm_version" ]]; then
-  echo "已找到 Node.js $version，但没有可运行的 npm。请检查 npm 路径，或从 https://nodejs.org/ 安装含 npm 的 macOS 正式版。" >&2
+  echo "已找到 Node.js ${version}，但没有可运行的 npm。请检查 npm 路径，或从 https://nodejs.org/ 安装含 npm 的 macOS 正式版。" >&2
   exit 1
 fi
 arch="$(node -p process.arch)"
-echo "使用 Node.js $version 和 npm $npm_version，构建 $arch 个人版。"
+echo "使用 Node.js $version 和 npm ${npm_version}，构建 $arch 个人版。"
 
 echo '正在复制源码到独立临时目录…'
 mkdir -p "$work/.github/scripts" "$work/scripts"
