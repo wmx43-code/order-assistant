@@ -46,6 +46,18 @@ jobs:
       - name: Check Mac browser launch, tab recovery and update preflight
         if: matrix.platform == 'mac'
         run: node --test lib/edge-launch.test.mjs lib/browser.test.mjs app/main/updater.test.mjs lib/ads.test.mjs lib/etsy-extract.test.mjs app/main/ipc-shops.test.mjs
+      - name: Locate Google Chrome on the Mac runner
+        if: matrix.platform == 'mac'
+        id: chrome
+        run: |
+          if [[ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]]; then
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Google Chrome is unavailable on this runner. Skipping the live launch check."
+          fi
+      - name: Open three local tabs in an isolated Google Chrome window
+        if: steps.chrome.outputs.installed == 'true'
+        run: node .github/scripts/mac-chrome-smoke.mjs
       - name: Build (${{ matrix.platform }})
         run: ${{ matrix.buildCmd }}
       - uses: actions/upload-artifact@v4

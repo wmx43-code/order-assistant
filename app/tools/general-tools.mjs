@@ -12,7 +12,7 @@ export const generalDefinitions=[
   file('write_file','经用户确认，新建或覆盖本地 TXT、Markdown、CSV、TSV、LOG 文档。',{content:str}),
   file('edit_file','经用户确认，替换文档中唯一匹配的一段原文。',{oldText:str,newText:str}),
   define('run_powershell','经确认运行 Get-Date、Get-Location 或 echo/Write-Output 文本。',{command:str,cwd:str},['command']),
-  web('tabs','列出 ADS 环境或专用 Edge 的标签页。多 ADS 环境须传 envId。'),web('snapshot','读取页面文字及元素引用，下次操作前使用最新快照。'),web('screenshot','捕获当前标签页截图并在本机显示。'),
+  web('tabs','列出 ADS 环境或专用浏览器的标签页。多 ADS 环境须传 envId。'),web('snapshot','读取页面文字及元素引用，下次操作前使用最新快照。'),web('screenshot','捕获当前标签页截图并在本机显示。'),
   web('navigate','经确认打开网页。Canva 设计和项目、Etsy 商品、店小秘业务页按网址复用后台标签，缺少时新开，后续操作可省略 tabId。其他网址在指定标签页中打开。',{url:str}),web('switch_tab','经确认，在后台选定本轮的操作标签页，后续工具可省略 tabId。'),
   web('click','经确认点击快照中的元素，element 为 ref。',{element:str}),web('type','经确认在普通输入框填写文本，element 为 ref。',{element:str,value:str}),
   web('select','经确认按选项值选择，element 为 ref。',{element:str,value:str}),web('press_key','经确认向指定元素发送 Enter、Escape、ArrowUp 或 ArrowDown。',{element:str,key:str}),

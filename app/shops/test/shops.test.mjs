@@ -435,7 +435,7 @@ test('店小秘不可用或目录里没有该店：displayName 退回 Etsy 店�
       orders: { e1: snapshot([order(1001)]) },
     };
     const unavailable = makeDeps(base);
-    unavailable.readShopNames = async () => { throw new Error('无法连接店小秘 Edge（端口 9222）'); };
+    unavailable.readShopNames = async () => { throw new Error('无法连接店小秘专用浏览器（端口 9222）'); };
 
     const detected = await detect({ deps: unavailable });
     assert.equal(detected.shops[0].displayName, 'DemoKitchen');

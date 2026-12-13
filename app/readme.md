@@ -1,6 +1,6 @@
 # 订单助手桌面版
 
-可以直接聊天、写作或提问，也可以请助手查订单、读本地文件和操作 AdsPower 或专用 Edge 中的网页。生成的文档默认保存在工作区。应用工具执行文件修改、命令和网页动作时默认逐次确认，用户可以在设置中调整权限。CLI 自带工具沿用其原生权限设置。
+可以直接聊天、写作或提问，也可以请助手查订单、读本地文件和操作 AdsPower 或专用浏览器中的网页。生成的文档默认保存在工作区。应用工具执行文件修改、命令和网页动作时默认逐次确认，用户可以在设置中调整权限。CLI 自带工具沿用其原生权限设置。
 
 ## 启动
 
@@ -13,9 +13,11 @@ npm.cmd start
 
 `npm.cmd start` 会构建 `renderer-orca`，首次使用时安装该目录的依赖。构建成功后，Electron 打开 `renderer-orca/dist/index.html`。也可双击 `启动订单助手.cmd`。`powershell -File .\scripts\make-shortcut.ps1` 会创建或更新「订单助手」桌面快捷方式。单独构建界面可在 `app` 目录执行 `npm.cmd run build:ui`（首次先执行 `npm.cmd --prefix renderer-orca ci`）。直接启动 Electron 时，如果界面产物缺失，应用会尝试构建一次。构建或加载失败时，窗口显示重试方法和诊断日志 `ui-startup.log` 的位置。
 
-查订单时，在 AdsPower 店铺环境打开 Etsy Orders 页，在专用 Edge（调试端口 9222）登录店小秘。可以在桌面助手中点击打开 Edge，再自行登录。闲聊只需一个可用的模型 CLI。
+查订单时，在 AdsPower 店铺环境打开 Etsy Orders 页，在桌面助手左栏「环境状态」点击「打开」，然后在专用浏览器（调试端口 9222）登录店小秘。闲聊只需一个可用的模型 CLI。
 
-在 Mac 上，请将 Microsoft Edge 安装到系统或个人的「应用程序」文件夹。点击「打开」将用同一个专用 Edge 窗口打开店小秘、Canva 项目和 Canva 首页。已有窗口时点击「补齐」仅补缺少的标签。出现登录页请先在浏览器完成登录。若提示 9222 端口被其他程序占用，请退出占用该端口的调试实例后重试，无需更改默认浏览器。
+Mac 支持 Microsoft Edge 和 Google Chrome。将浏览器安装在系统或个人的「应用程序」文件夹即可。两者都已安装时，工作台优先启动 Edge。只安装了 Chrome 时，工作台直接启动 Chrome，无需更改默认浏览器。工作台为两种浏览器分别使用独立的专用配置，与平时的浏览器配置分开。首次使用或切换浏览器时，可能需要重新登录店小秘和 Canva。
+
+点击「打开」会在同一个窗口打开店小秘、Canva 项目和 Canva 首页。已有窗口时点击「补齐」仅补缺少的标签。出现登录页时，请先在浏览器中完成登录。若提示 9222 端口被其他程序占用，请退出占用该端口的调试实例后重试。
 
 导入店铺需选择已打开的 AdsPower 环境。如果尚未打开 Etsy 订单页，可点击「打开订单页并导入」。该操作只在选中的环境新开缺少的订单页。遇到登录或验证，请在该窗口完成后点击「重新检测」。不同标签中的卖家信息冲突时，工作台会暂停导入，保留原有店铺数据。
 
@@ -61,11 +63,11 @@ Windows 使用隐藏的标准输入输出进程启动聊天，Codex 的 npm 安�
 | `browser_navigate`、`browser_switch_tab`、`browser_scroll` | 确认后打开网址、在后台选定标签或滚动。打开 Canva 设计或项目、Etsy 商品、店小秘业务页时，助手优先复用同一网页，缺少时新开后台标签。后续工具可省略 `tabId` |
 | `browser_click`、`browser_type`、`browser_select`、`browser_press_key` | 选择快照中的元素，确认目标及参数后执行点击、填写、选择或按键 |
 
-`browser` 传 `ads` 或 `edge`。当多个 ADS 环境同时打开时，先用 `ads_list_envs` 取得 `envId`。网页操作与订单读取共用串行队列。确认不会占用该队列。页面、元素或文件在等待期间发生变化时，助手会重新请求操作。密码、一次性验证码、信用卡字段及人机验证控件由用户在浏览器内自行处理。脚本执行、页面任意 JavaScript、浏览器调试命令和批量授权没有模型工具入口。
+`browser` 传 `ads` 或 `edge`。`edge` 是专用浏览器的内部别名，在 Mac 上使用 Chrome 时也传 `edge`。当多个 ADS 环境同时打开时，先用 `ads_list_envs` 取得 `envId`。网页操作与订单读取共用串行队列。确认不会占用该队列。页面、元素或文件在等待期间发生变化时，助手会重新请求操作。密码、一次性验证码、信用卡字段及人机验证控件由用户在浏览器内自行处理。脚本执行、页面任意 JavaScript、浏览器调试命令和批量授权没有模型工具入口。
 
 ## 店小秘订单状态
 
-订单查询读取所选 ADS 环境中所有已打开的 Etsy 订单页，包括后台页。相同订单号只保留非空字段最多的一张订单卡。列表按下单时间从新到旧排列，同一时间的订单按订单号倒序。缺少日期的订单排在末尾，按订单号倒序。「第一单」和「最后两笔」均以这份合并列表为准。每张标签沿用 Etsy 页面实际发出的列表 GET 请求和筛选条件，从 offset 0 读取所有分页。相同查询只读一次。`pageCount` 是浏览器标签数，各标签的 `visibleCount` 是当前显示的卡片数，`displayedCount` 是状态标签上的数字，`reportedCount` 是分页接口报告的总数，`fetchedPages` 是已读取的分页数，`orderCount` 是实际取得的不同订单数。顶层 `actualCount` 是合并去重数。多个不同筛选可能重叠，顶层 `reportedCount` 此时为 null，各标签独立报告。接口缺失、分页中断及计数差异见 `warnings`，`complete` 表示是否完整读取了分页接口。对话查单和店铺面板都会在读取前恢复专用 Edge 标签页的脚本执行，标签页可保持在后台。
+订单查询读取所选 ADS 环境中所有已打开的 Etsy 订单页，包括后台页。相同订单号只保留非空字段最多的一张订单卡。列表按下单时间从新到旧排列，同一时间的订单按订单号倒序。缺少日期的订单排在末尾，按订单号倒序。「第一单」和「最后两笔」均以这份合并列表为准。每张标签沿用 Etsy 页面实际发出的列表 GET 请求和筛选条件，从 offset 0 读取所有分页。相同查询只读一次。`pageCount` 是浏览器标签数，各标签的 `visibleCount` 是当前显示的卡片数，`displayedCount` 是状态标签上的数字，`reportedCount` 是分页接口报告的总数，`fetchedPages` 是已读取的分页数，`orderCount` 是实际取得的不同订单数。顶层 `actualCount` 是合并去重数。多个不同筛选可能重叠，顶层 `reportedCount` 此时为 null，各标签独立报告。接口缺失、分页中断及计数差异见 `warnings`，`complete` 表示是否完整读取了分页接口。对话查单和店铺面板都会在读取前恢复专用浏览器标签页的脚本执行，标签页可保持在后台。
 
 问「ADS 里一共有多少单？第 21 笔的单号是什么？」时，`etsy_list_orders` 会把合并总数和真实订单号提供给模型。模型每次最多读取 50 笔摘要，可用 `offset` 和 `limit` 定位某一笔，或按 `nextOffset` 继续读取本轮的同一份订单列表。
 
@@ -79,7 +81,7 @@ Windows 使用隐藏的标准输入输出进程启动聊天，Codex 的 npm 安�
 
 点击店铺订单上的操作按钮后，AI 在当前会话处理选中的店铺和订单。待审核订单以 Etsy 为准核对，补填可编辑的收件信息，再核对一次并询问是否审核。若有无法核实或补填的字段，会在提交前列出。
 
-待处理订单从店小秘读取 SKU、Font、Design 和客户文字，缺少的 Font 或 Design 按第 1 个处理并在对话里提醒。助手先在对话中展示 ADS 里该店铺的 Etsy 商品图册。已核对商品按 Etsy 商品、SKU、件数和选项定位 Canva 设计及样例页。制作时从编辑画布读取实物、字体和图案元素。其他商品在收到同意后，助手按商品名、SKU 检索 Canva「所有项目」，读取带页码的实际画布，与 Etsy 实物、字体表和图案表逐项比对。两个平台的编号可能不同，助手会核实 Canva 选项对应的实际字体和图案名称。对话随后展示相同件数的实物样例画布截图、设计名和页码，等待第二次同意。用户认可样例后，默认新建以订单号命名的 20 × 20 cm 画布。本次样品的返工继续在原画布进行。阶段验收可用 `ORDER_CANVA_REUSE=1` 启用跨批次的订单号搜索和复用，用 `ORDER_CANVA_REFINE=1` 启用最多两步的自动位置微调。助手按模板替换木柄上的文字、字体和图案，再用画布下方的「添加页面」在同一设计中制作刻字稿。第 1 页是实物效果图，第 2 页是白底刻字稿。图文组在画布正中，图案位于文字右侧。订单注明两行刻字与图案位置时按明细排版。两页均为 20 × 20 cm。对话会展示两张画布截图。用户可以要求调整原设计，或回复「同意样品」。样品通过后，助手把对话中已确认的两张原图写入工作区的 `面板店铺名/订单号/` 目录，分别命名为 `订单号-效果图.jpg` 和 `订单号-刻字稿.jpg`。同一订单的多条商品明细在同一 Canva 设计中按顺序各占两页，分别保存为 `订单号-1-效果图.jpg`、`订单号-1-刻字稿.jpg` 等文件。每张 JPG 均为正方形，并记录 20 × 20 cm 的打印尺寸。流程会在专用 Edge 和所选 ADS 环境查找已打开的页面。专用 Edge 复用两个 Canva 后台标签。资料标签用于搜索和阅读样例，制作标签用于编辑和导出订单设计，离开前等待 Canva 确认已保存。FlowerBrowser 的商品图册共用一个 Etsy 商品标签，店小秘查询沿用订单页。缺少相应工作标签时才在后台打开一个。最后会单独询问是否申请运单号。审核和申请使用店小秘已有的物流配置。
+待处理订单从店小秘读取 SKU、Font、Design 和客户文字，缺少的 Font 或 Design 按第 1 个处理并在对话里提醒。助手先在对话中展示 ADS 里该店铺的 Etsy 商品图册。已核对商品按 Etsy 商品、SKU、件数和选项定位 Canva 设计及样例页。制作时从编辑画布读取实物、字体和图案元素。其他商品在收到同意后，助手按商品名、SKU 检索 Canva「所有项目」，读取带页码的实际画布，与 Etsy 实物、字体表和图案表逐项比对。两个平台的编号可能不同，助手会核实 Canva 选项对应的实际字体和图案名称。对话随后展示相同件数的实物样例画布截图、设计名和页码，等待第二次同意。用户认可样例后，默认新建以订单号命名的 20 × 20 cm 画布。本次样品的返工继续在原画布进行。阶段验收可用 `ORDER_CANVA_REUSE=1` 启用跨批次的订单号搜索和复用，用 `ORDER_CANVA_REFINE=1` 启用最多两步的自动位置微调。助手按模板替换木柄上的文字、字体和图案，再用画布下方的「添加页面」在同一设计中制作刻字稿。第 1 页是实物效果图，第 2 页是白底刻字稿。图文组在画布正中，图案位于文字右侧。订单注明两行刻字与图案位置时按明细排版。两页均为 20 × 20 cm。对话会展示两张画布截图。用户可以要求调整原设计，或回复「同意样品」。样品通过后，助手把对话中已确认的两张原图写入工作区的 `面板店铺名/订单号/` 目录，分别命名为 `订单号-效果图.jpg` 和 `订单号-刻字稿.jpg`。同一订单的多条商品明细在同一 Canva 设计中按顺序各占两页，分别保存为 `订单号-1-效果图.jpg`、`订单号-1-刻字稿.jpg` 等文件。每张 JPG 均为正方形，并记录 20 × 20 cm 的打印尺寸。流程会在专用浏览器和所选 ADS 环境查找已打开的页面。专用浏览器复用两个 Canva 后台标签。资料标签用于搜索和阅读样例，制作标签用于编辑和导出订单设计，离开前等待 Canva 确认已保存。FlowerBrowser 的商品图册共用一个 Etsy 商品标签，店小秘查询沿用订单页。缺少相应工作标签时才在后台打开一个。最后会单独询问是否申请运单号。审核和申请使用店小秘已有的物流配置。
 
 按钮调用 `runOrderAction({sessionId,envId,orderId,action})`，`action` 为 `audit` 或 `ship`。监听当前会话的 `onEvent` 展示进度。`order_action_step` 返回 `kind: 'screenshot'` 时使用 `dataUrl` 显示预览，后续通过 `send(sessionId, text)` 接收用户答复。
 
@@ -103,7 +105,7 @@ Windows 使用隐藏的标准输入输出进程启动聊天，Codex 的 npm 安�
 | 店铺计数核对 | 根据侧栏各状态的条件，向 `/api/package/list.json` 传 `shopId`、`platform=etsy`、`pageNo`、`pageSize=100`。同时分页读取「120 天内订单」和「历史订单」以覆盖其它状态。`sidebarCounts` 每项的 `reportedCount` 为该店状态列表的 `totalSize`，`packageCount` 为实读去重包裹数，`orderCount` 为该状态列表去重订单数，`actualCount` 为面板中该状态的订单数。`rangeCounts` 分列近期及历史范围。`groupCounts[].count` 为分组去重订单数，`reportedCount` 为相应状态列表总数之和。多包裹、历史记录或读数变化引起的差额见 `warnings`。店小秘左栏的 `getStateCount` 是全账户计数。连接中断或店铺不匹配时接口报错。 |
 | 连接 | `getStatus()`、`rescanClis()`、`openDxmEdge()`。`getStatus().clis` 和 `rescanClis()` 返回 `[{id,name,path,version,available,reason,models:[{id,label}]}]`。未找到的 `agy` 使用空路径和空模型目录 |
 | 专用浏览器状态 | `browser.status()` 只读返回 `{edge:{running,port}, dxm:{tab,loggedIn}, canva:{materialsTab,makeTab,loggedIn}, hint}`。`loggedIn` 为 `null` 表示没有对应标签。Canva 查资料标签对应 `/projects`，制作标签对应首页或订单设计，识别方式与出图流程一致。不新建标签、不导航、不读取 cookie |
-| 专用浏览器打开 | `browser.open()` 返回同样的状态并附加 `launched`。专用 Edge 未打开时启动；店小秘、Canva 查资料、Canva 制作三个标签缺哪个补哪个，已有的复用。仅在启动浏览器或店小秘 / Canva 需要登录时把窗口和对应标签切到前台。登录由用户自己完成，不代填账号、密码或验证码 |
+| 专用浏览器打开 | `browser.open()` 返回同样的状态并附加 `launched`。专用浏览器未打开时会先启动。店小秘、Canva 查资料、Canva 制作三个标签缺哪个补哪个，已有的复用。仅在启动浏览器或店小秘 / Canva 需要登录时把窗口和对应标签切到前台。登录由用户自己完成，不代填账号、密码或验证码 |
 
 事件 `start`、`text-delta`、`tool-call`、`tool-result`、`permission-request`、`permission-decided`、`done` 和 `error` 均含 `sessionId`。确认请求携带 `requestId`、`callId`、`tool`、`category`、`summary`、`detail`。应用工具使用 `shell`、`file` 或 `browser` 类别，CLI 原生确认使用 `cli` 类别，并展示工具名称和请求参数。`detail.suggestedRule` 为可保存的规则，空字符串表示该动作须单次确认。确认结果含 `requestId`、`callId`、`tool`、`decision`、`by`、`reason`，`by` 为 `user`、`rule`、`mode`、`stop` 或 `timeout`。自动决定只发送结果事件。写入成功后发送含 `sessionId` 和绝对 `path` 的 `workspace-changed`，更换工作区时同名事件的 `sessionId` 为空并携带新 `workspaceDir`。每次决定仅可使用一次，停止或等待 10 分钟超时即拒绝。主进程仅接受来自应用主窗口顶层页面的 IPC。
 
@@ -124,7 +126,7 @@ Windows 使用隐藏的标准输入输出进程启动聊天，Codex 的 npm 安�
 在 `app` 目录运行以下脚本。
 
 - `node scripts/smoke-workspace.mjs` 验证工作区创建、列目录、相对路径和 junction 边界、默认命令目录、规则持久化、优先级与匹配。
-- `node scripts/smoke-general.mjs` 在临时文件夹和专用 Edge 的新 `about:blank` 标签页验证工具、拒绝、超时、停止、敏感字段拦截、状态分组和模型迁移。运行结束关闭测试标签页。
+- `node scripts/smoke-general.mjs` 在临时文件夹和专用浏览器的新 `about:blank` 标签页验证工具、拒绝、超时、停止、敏感字段拦截、状态分组和模型迁移。运行结束关闭测试标签页。
 - `node scripts/smoke-electron.mjs` 使用临时用户目录、测试 CLI 和真实窗口，验证 IPC、模型与旧会话、确认卡片、允许与拒绝、规则保存、单步上限及最终总结。
 - `node scripts/smoke-cli.mjs <cli> all` 验证相应 CLI 的连续聊天、写文件确认、停止待确认操作及首单核对。`<cli>` 可填 `codex`、`claude`、`antigravity`、`grok`、`opencode` 或 `dsh`，`all` 可换为 `chat`、`tools`、`stop` 或 `order`。
-- `npm.cmd run smoke` 使用默认本机模型进行首单只读核对和真实窗口的批量状态查询，并验证 `done`。订单测试需要 AdsPower Etsy 页与已登录的店小秘 Edge。
+- `npm.cmd run smoke` 使用默认本机模型进行首单只读核对和真实窗口的批量状态查询，并验证 `done`。订单测试需要 AdsPower Etsy 页与已登录店小秘的专用浏览器。

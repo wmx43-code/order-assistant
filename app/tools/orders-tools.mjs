@@ -25,7 +25,8 @@ export function cachedShop(envId) {
 // 使用专用浏览器默认配置，桌面工具无需打开可能包含 ADS API Key 的工作台 config.json。
 const cfg = { dxm: { cdpPort: 9222,
   get edgePath() { return defaultEdgePath(); },
-  profileDir: defaultEdgeProfileDir(), startUrl: 'https://www.dianxiaomi.com/web/order/paid' } };
+  get profileDir() { return defaultEdgeProfileDir(process.platform, process.env, this.edgePath); },
+  startUrl: 'https://www.dianxiaomi.com/web/order/paid' } };
 const id = { type: 'string', description: '订单号，或列表返回的本地订单引用' };
 const env = { type: 'string', description: '可选，ads_list_envs 返回的环境 ID' };
 const define = (name, description, properties = {}, required = []) => ({ name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false } });
@@ -37,7 +38,7 @@ export const definitions = [
     limit: { type: 'integer', minimum: 1, maximum: 50, description: '本次提供给模型的订单条数，默认 50。' },
   }),
   define('etsy_get_order', '从本地 Etsy 快照读取所选店铺的订单详情并注明快照时间。', { envId: env, orderId: id }, ['orderId']),
-  define('dxm_status', '检查专用 Edge 和店小秘登录状态。'),
+  define('dxm_status', '检查专用浏览器和店小秘登录状态。'),
   define('dxm_search_order', '在所选店铺的实时店小秘列表中查询指定订单及包裹明细。', { envId: env, orderId: id }, ['orderId']),
   define('dxm_order_states', `一次查询一批订单的店小秘状态。返回待审核、待处理、仓库三组及店小秘原始状态。${stateDefinition} 省略 orderIds 时，查询所选店铺的实时店小秘列表。`, {
     envId: env,
@@ -67,7 +68,7 @@ async function defaultRefreshSnapshot(envId) {
   lastAutoRefreshAt.set(envId, Date.now());
   try {
     const { importOrRefresh } = await import('../shops/index.mjs');
-    // 补抓只需要订单快照；显示名已有缓存，跳过店小秘目录查询，避免额外连 Edge 或开标签。
+    // 补抓只需要订单快照；显示名已有缓存，跳过店小秘目录查询，避免额外连接浏览器或开标签。
     const result = await importOrRefresh({
       dir: shopCacheDir, envId, refresh: true,
       deps: { readShopNames: async () => ({ byEtsyName: new Map() }) },
@@ -314,7 +315,7 @@ export async function resolveArtworkOrder(
       if (/未找到这笔订单/.test(dxmErr.message)) {
         throw Error(`Etsy 快照和店小秘中都未找到订单 #${orderId}（${etsyErr.message}；店小秘：${dxmErr.message}）`);
       }
-      throw Error(`Etsy 快照未找到订单 #${orderId}，且读取店小秘订单失败（${dxmErr.message}）；请打开 ADS 刷新店铺或在专用 Edge 登录店小秘后重试`);
+      throw Error(`Etsy 快照未找到订单 #${orderId}，且读取店小秘订单失败（${dxmErr.message}）；请打开 ADS 刷新店铺或在专用浏览器登录店小秘后重试`);
     }
   }
   const packages = existingPackages ?? (selectPackages ? selectPackages(detail) : detail.packages || []);

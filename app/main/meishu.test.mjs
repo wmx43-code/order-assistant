@@ -1573,7 +1573,7 @@ test('参考图与实拍图编辑 IPC（updateMockupRefs）：候选选择、图
       sourceChannel: 'edge-fallback',
       adsAvailable: false,
       edgeAvailable: true,
-      adsNotice: '该店铺的 ADS 环境未打开，已使用专用 Edge 公开页兜底读取店铺 Etsy Listing（打开 ADS 后可重新匹配）。',
+      adsNotice: '该店铺的 ADS 环境未打开，已使用专用浏览器公开页兜底读取店铺 Etsy Listing（打开 ADS 后可重新匹配）。',
     }),
     fetchListingGallery: async ({ listingId }) => {
       if (listingId !== '4567878411') return null;

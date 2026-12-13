@@ -1,10 +1,10 @@
 // 店小秘店铺目录（只读）：把 Etsy 店铺名映射到店小秘里给店铺起的显示名（带编号，如 SHOP01-Demo）。
-// 数据来源是专用 Edge 已登录的店小秘页面，调用页面自己的 /api/userIn.json（店铺目录），
+// 数据来源是专用浏览器已登录的店小秘页面，调用页面自己的 /api/userIn.json（店铺目录），
 // 只读店铺名，不读订单、不点按、不导航、不修改任何数据；不读取或保存 cookie / 登录信息。
 // 店小秘不可用（Edge 没开、没登录、接口失败）时不抛给调用方当致命错误：调用方捕获后退回 Etsy 店铺名。
 import { dxmOrderPage, evaluateDxmPage } from '../../lib/dxm.mjs';
 
-// 只用到端口和默认页地址；与 app/tools/order-actions.mjs 的专用 Edge 一致。
+// 只用到端口和默认页地址；与 app/tools/order-actions.mjs 的专用浏览器一致。
 export const DEFAULT_DXM_OPTIONS = Object.freeze({
   cdpPort: 9222,
   startUrl: 'https://www.dianxiaomi.com/web/order/paid',
@@ -18,7 +18,7 @@ async function readShopDirectory(pageOrigin) {
     signal: AbortSignal.timeout(20000),
   });
   if (!response.ok) throw Error(`店小秘店铺目录返回 HTTP ${response.status}`);
-  const result = await response.json().catch(() => { throw Error('请在专用 Edge 登录店小秘并打开订单页'); });
+  const result = await response.json().catch(() => { throw Error('请在专用浏览器登录店小秘并打开订单页'); });
   if (![0, '0'].includes(result?.code) || !result.data?.shopMap || typeof result.data.shopMap !== 'object') {
     const detail = String(result?.msg || result?.message || '无错误说明').slice(0, 160);
     throw Error(`店小秘店铺目录返回 ${result?.code ?? '无状态码'}：${detail}`);

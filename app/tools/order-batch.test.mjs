@@ -365,12 +365,12 @@ test('商品网页读不到时该单失败并说明原因，不进入 Canva', as
   t.after(() => { delete globalThis.batchPrepare; delete globalThis.batchListings; delete globalThis.batchStep; });
   const calls = [], events = [];
   installShipMocks(calls);
-  globalThis.batchPrepare = async () => { throw Error('读取 Etsy 商品页 555 失败：专用 Edge 未打开'); };
+  globalThis.batchPrepare = async () => { throw Error('读取 Etsy 商品页 555 失败：专用浏览器未打开'); };
   const batch = shipBatch(['333']);
   await runShip(batch, [{ role: 'user', id: 'start', text: '开始' }], events);
   assert.equal(batch.stage, 'done');
   assert.equal(batch.orders[0].status, 'failed');
-  assert.match(events.map(e => e.text || '').join(''), /专用 Edge 未打开/);
+  assert.match(events.map(e => e.text || '').join(''), /专用浏览器未打开/);
 });
 
 test('网络和验证只暂停各自的订单，明确重试只恢复指定订单且仍须确认保存', async t => {
@@ -390,7 +390,7 @@ test('网络和验证只暂停各自的订单，明确重试只恢复指定订�
   assert.equal(batch.stage,'samples');
   assert.deepEqual(batch.orders.map(order=>order.status),['listing-retry','listing-retry','ready','failed']);
   assert.match(events.map(event=>event.text||'').join(''), /连不上 Etsy.*检查网络和代理.*重试/);
-  assert.match(events.map(event=>event.text||'').join(''), /人机验证.*专用 Edge.*手动/);
+  assert.match(events.map(event=>event.text||'').join(''), /人机验证.*专用浏览器.*手动/);
   assert.match(events.map(event=>event.text||'').join(''), /店铺不一致.*停止出图/);
   assert.equal(calls.filter(([kind])=>kind==='prepare').length,4);
   assert.ok(calls.filter(([kind])=>kind==='step').every(([,id])=>id===ready));

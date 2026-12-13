@@ -3120,7 +3120,7 @@ export const tools = [
   },
   {
     name: 'meishu_prepare_mockup',
-    description: '【只读准备】为已保存的新品设计方案检查本机 AI 生图通道（Codex CLI image_generation），从该店铺 ADS 环境（优先已开标签，后台只读；未开时提示并可用专用 Edge 公开页兜底）匹配对应 Etsy Listing，取同一 Listing 的实物照作为参考图与实拍图（绝不用店小秘 SKU 图），并列出即将生成的 7 类 AI 图。若找不到或匹配不唯一，会返回候选 Listing 列表让用户选择或自行上传参考图。',
+    description: '【只读准备】为已保存的新品设计方案检查本机 AI 生图通道（Codex CLI image_generation），从该店铺 ADS 环境（优先已开标签，后台只读；未开时提示并可用专用浏览器公开页兜底）匹配对应 Etsy Listing，取同一 Listing 的实物照作为参考图与实拍图（绝不用店小秘 SKU 图），并列出即将生成的 7 类 AI 图。若找不到或匹配不唯一，会返回候选 Listing 列表让用户选择或自行上传参考图。',
     inputSchema: {
       type: 'object',
       properties: {

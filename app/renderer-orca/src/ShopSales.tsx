@@ -40,7 +40,7 @@ export function ShopSales({ trends, busy, syncing, onSync, topic, capturing, onR
         <div className="sales-empty">
           <ChartColumn />
           <strong>{syncing ? '正在核对本店订单' : '查看本店销量与热销商品'}</strong>
-          <p>在专用 Edge 登录店小秘后，点击「同步店小秘」读取本店近 7 天的订单。</p>
+          <p>在专用浏览器中登录店小秘后，点击「同步店小秘」读取本店近 7 天的订单。</p>
         </div>
       ) : <>
         {data.stale && <p className="order-warning">上次同步日期为 {data.days[6].date}，请重新同步后查看近 7 天的建议。</p>}

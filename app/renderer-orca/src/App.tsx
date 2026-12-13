@@ -71,7 +71,7 @@ function BrowserEnvironment({ w, collapsed }: { w: Workbench; collapsed?: boolea
   return (
     <section className="browser-environment" aria-label="专用浏览器">
       <div className="browser-heading">
-        {dot}专用浏览器
+        {dot}{browser?.edge.name || '专用浏览器'}
         <small title={browserError || undefined}>{status}</small>
         {canOpen && <button disabled={openingBrowser} onClick={() => void w.openBrowser()}
           aria-label={action === '补齐' ? '打开并补齐浏览器标签' : action + '专用浏览器'}>{action}</button>}

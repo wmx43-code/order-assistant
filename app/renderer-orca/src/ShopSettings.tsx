@@ -648,7 +648,7 @@ export function ShopSettingsPanel({ api, envId }: { api: AgentApi; envId: string
           {filteredListings.length === 0 && !listingsLoading ? (
             <p className="hint py-2">
               {listings.length === 0
-                ? '暂未读取到本店 Listing，请点击「刷新 Listing」（需打开专用 Edge 并登录店小秘），或点击「添加」手动输入 Listing ID。'
+                ? '暂未读取到本店 Listing。请在专用浏览器中登录店小秘，再点击「刷新 Listing」，或点击「添加」手动输入 Listing ID。'
                 : '没有匹配的 Listing。'}
             </p>
           ) : (

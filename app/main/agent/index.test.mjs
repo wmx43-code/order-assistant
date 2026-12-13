@@ -176,7 +176,7 @@ test('发货员单单起步直接显示 Etsy 验证提示，重试后展示当�
   const options={shopRole:'shipper',orderAction:flow,event:event=>events.push(event)};
   globalThis.agentChatModel=assert.fail;
   await chat('开始出图',{...options,messageId:'start',selectedSkill:'shipper-artwork'});
-  assert.match(events.find(event=>event.text?.includes('人机验证')).text,/#4275274399.*专用 Edge.*手动.*重试/);
+  assert.match(events.find(event=>event.text?.includes('人机验证')).text,/#4275274399.*专用浏览器.*手动.*重试/);
   assert.match(flow.listingRetry,/人机验证/);
   const skillCalls=()=>events.filter(e=>e.type==='tool-call'&&e.name==='load_skill').map(e=>e.args.name);
   assert.deepEqual(skillCalls(),['shipper-craft-check','shipper-artwork']);

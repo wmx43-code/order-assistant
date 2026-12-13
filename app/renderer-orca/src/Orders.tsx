@@ -519,7 +519,7 @@ export function Orders({ w }: { w: Workbench }) {
         <div className="error" role="alert">
           {error}
           <button onClick={() => void read(true)}>重试</button>
-          {/Edge|登录|标签页|店小秘/i.test(error) && w.api.browser && (
+          {/Edge|Chrome|专用浏览器|登录|标签页|店小秘/i.test(error) && w.api.browser && (
             <small>请在左栏「环境状态」查看专用浏览器。</small>
           )}
         </div>

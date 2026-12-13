@@ -186,7 +186,7 @@
     const s = String(raw || '').trim();
     if (!s) return '';
     const low = s.toLowerCase();
-    if (low === 'dxm' || low === 'edge' || low === 'dxm-edge') return '店小秘 Edge';
+    if (low === 'dxm' || low === 'edge' || low === 'dxm-edge') return '专用浏览器';
     if (low === 'ads' || low === 'adspower' || low === 'firefox' || low === 'ads-firefox') return 'AdsPower Firefox';
     return s;
   }
@@ -1964,7 +1964,7 @@
       return el(
         'div',
         { class: 'kv-summary' },
-        el('span', {}, 'Edge 状态：', el('strong', {}, data.edgeRunning ? '已运行' : '未启动')),
+        el('span', {}, '专用浏览器 ', el('strong', {}, data.edgeRunning ? '已运行' : '未启动')),
         el('span', {}, '登录状态：', el('strong', {}, data.loggedIn ? '已登录' : '未登录')),
         data.url ? el('span', {}, '页面：', el('strong', {}, data.url)) : null
       );
@@ -2028,7 +2028,7 @@
     const card = el('div', { class: 'tool-card expanded', 'data-tool-name': toolPart.name },
       el('div', { class: 'tool-card-head' }, el('span', { class: 'tool-alias' }, 'Etsy 商品页需要处理')));
     const body = el('div', { class: 'tool-card-body' },
-      el('p', null, '请在专用 Edge 中按 Etsy 页面提示操作。看到商品后，点「已完成，重试」。'));
+      el('p', null, '请在专用浏览器中按 Etsy 页面提示操作。看到商品后，点「已完成，重试」。'));
     for (const { id, orderId, listingId, reason } of toolPart.data.entries) {
       const label = reason === 'login' ? 'Etsy 要求登录。' : 'Etsy 要求人机验证或限制了访问。';
       const feedback = el('span', { class: 'perm-actions-hint', role: 'status' });
