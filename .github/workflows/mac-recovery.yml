@@ -1,0 +1,106 @@
+name: Recover missing Mac release assets
+
+# Run independently of the Apple Silicon queue. Always build the original
+# release tag, even when the recovery workflow is newer than that release.
+on:
+  push:
+    tags: ["mac-rebuild-v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        type: string
+        required: true
+        description: Existing release tag with missing Mac assets (e.g. v1.2.24)
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    outputs:
+      tag: ${{ steps.target.outputs.tag }}
+    steps:
+      - name: Resolve and validate the requested release
+        id: target
+        env:
+          MANUAL_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="${MANUAL_TAG:-${GITHUB_REF_NAME#mac-rebuild-}}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          names=$(gh release view "$tag" --json assets --jq '.assets[].name')
+          grep -Fxq "Order-Workbench-Setup-${tag#v}-x64.exe" <<< "$names"
+          if grep -Fxq latest-mac.yml <<< "$names"; then
+            echo "::error::Mac update already published. Refusing to replace it."
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.target.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Verify original version and install dependencies
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          test "v$(node -p 'require("./package.json").version')" = "$TAG"
+          npm ci
+      - name: Check consent, AdsPower, Chrome and updates on macOS
+        run: |
+          /bin/bash .github/scripts/check-personal-approval.sh
+          node --test lib/edge-launch.test.mjs lib/browser.test.mjs lib/mac-browser.test.mjs app/main/mac-personal.test.mjs app/main/updater.test.mjs app/main/mac-update-network.test.mjs app/main/mac-resume.test.mjs lib/ads.test.mjs lib/etsy-extract.test.mjs app/main/ipc-shops.test.mjs
+      - name: Test Chrome with an unavailable default port
+        run: |
+          if [[ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]]; then
+            node .github/scripts/mac-chrome-smoke.mjs
+          else
+            echo "::notice::Google Chrome is not installed on this runner."
+          fi
+      - name: Build and verify Apple Silicon and Intel bundles
+        run: npm run build && node .github/scripts/mac-zip.mjs
+      - name: Test the personal signing kit
+        run: |
+          set -euo pipefail
+          kit=dist/Order-Workbench-Mac-Source.zip
+          git archive --format=zip --prefix=Order-Workbench-Mac/ -o "$kit" HEAD -- \
+            app lib resources package.json package-lock.json .github/scripts/mac-zip.mjs \
+            scripts/build-mac-local.sh electron-builder.yml electron.vite.config.mjs readme.md
+          ditto -xk "$kit" "$RUNNER_TEMP/test-source"
+          /bin/bash "$RUNNER_TEMP/test-source/Order-Workbench-Mac/scripts/build-mac-local.sh"
+          /usr/bin/codesign --verify --strict --deep "$RUNNER_TEMP/Applications/Order Workbench.app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-recovery
+          path: |
+            dist/*.zip
+            dist/latest-mac.yml
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-recovery
+      - name: Attach verified packages and then the update manifest
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          arm="Order-Workbench-${TAG#v}-arm64.zip"
+          intel="Order-Workbench-${TAG#v}-x64.zip"
+          kit=Order-Workbench-Mac-Source.zip
+          for file in "$arm" "$intel" "$kit" latest-mac.yml; do test -s "$file"; done
+          gh release upload "$TAG" "$arm" "$intel" "$kit"
+          gh release upload "$TAG" latest-mac.yml
